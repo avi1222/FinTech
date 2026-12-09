@@ -5,6 +5,7 @@ import { authenticate, requireRole } from '../middleware/auth.js';
 import { logAudit } from '../services/auditService.js';
 import { getClockState, getSimulatedDateStr, getSimulatedISTHour, setClockState, } from '../services/clockService.js';
 import { runPromiseAndSlaSweep } from '../services/ptpService.js';
+import { runDemoSelfCheck } from '../services/selfCheckService.js';
 const router = Router();
 router.get('/clock', authenticate, (_req, res) => {
     const db = getDb();
@@ -97,6 +98,10 @@ router.post('/restore-audit', authenticate, requireRole('EXECUTIVE'), (_req, res
         restoredSeqNo: backup.seq_no,
         message: `Restored original payload for audit row #${backup.seq_no}; SHA-256 hash chain intact.`,
     });
+});
+router.get('/self-check', authenticate, requireRole('EXECUTIVE'), (_req, res) => {
+    const db = getDb();
+    res.json(runDemoSelfCheck(db));
 });
 router.post('/reset', authenticate, requireRole('EXECUTIVE'), (_req, res) => {
     const db = getDb();

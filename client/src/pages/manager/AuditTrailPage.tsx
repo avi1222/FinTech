@@ -59,6 +59,7 @@ export function AuditTrailPage() {
   const [searchFilter, setSearchFilter] = useState('');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
+  const [includeLogins, setIncludeLogins] = useState(false);
 
   const buildParams = (page = 1) => {
     const params = new URLSearchParams({
@@ -66,6 +67,7 @@ export function AuditTrailPage() {
       limit: '50',
     });
     if (actionFilter !== 'ALL') params.set('action', actionFilter);
+    if (includeLogins) params.set('includeLogins', 'true');
     if (caseFilter.trim()) params.set('caseId', caseFilter.trim());
     if (actorFilter.trim()) params.set('actorId', actorFilter.trim());
     if (searchFilter.trim()) params.set('search', searchFilter.trim());
@@ -95,7 +97,7 @@ export function AuditTrailPage() {
   useEffect(() => {
     loadAudit(1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [actionFilter, fromDate, toDate]);
+  }, [actionFilter, fromDate, toDate, includeLogins]);
 
   const handleVerify = async () => {
     setVerifying(true);
@@ -261,7 +263,16 @@ export function AuditTrailPage() {
             </option>
           ))}
         </select>
-        <div className="flex gap-1.5">
+        <div className="flex items-center gap-2">
+          <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={includeLogins}
+              onChange={(e) => setIncludeLogins(e.target.checked)}
+              className="rounded border-slate-300"
+            />
+            <span>Show logins</span>
+          </label>
           <input
             type="date"
             value={fromDate}

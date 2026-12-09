@@ -511,7 +511,7 @@ export function seedDatabase(db, options) {
             entity_id: entityId,
             before_json: null,
             after_json: afterJson,
-            ip_address: '127.0.0.1',
+            ip_address: '10.24.0.1',
             user_agent: 'RecoverIQ-Seed/2.0',
             prev_hash: prevHash,
         };
@@ -552,7 +552,9 @@ export function seedDatabase(db, options) {
         const totalCases = 3000;
         const agentLoads = new Map();
         for (let idx = 1; idx <= totalCases; idx++) {
-            const citySpec = pickCity();
+            const citySpec = idx === 1
+                ? CITIES.find((c) => c.city === 'Nashik') || pickCity()
+                : pickCity();
             const cityAgents = agentsByCity.get(citySpec.city);
             // Introduce realistic skew on #1 agents in Mumbai, Pune, Bengaluru, New Delhi so they start overloaded (>100% cap)
             // while other agents in the same city have spare capacity for one-click Auto-balance
@@ -563,7 +565,10 @@ export function seedDatabase(db, options) {
                 citySpec.city === 'New Delhi') &&
                 (agentLoads.get(cityAgents[0].id) || 0) < 122 &&
                 rng() < 0.72;
-            if (skewedLead) {
+            if (idx === 1) {
+                agent = users.find((u) => u.id === 'agent-pune-1') || cityAgents[0];
+            }
+            else if (skewedLead) {
                 agent = cityAgents[0];
             }
             else {
@@ -579,39 +584,47 @@ export function seedDatabase(db, options) {
             const accountNo = nextUniqueAccountNo(prefix);
             const accountLast4 = accountNo.slice(-4);
             const accountHash = hashAccountNo(accountNo);
-            const borrowerName = `${pick(FIRST_NAMES)} ${pick(LAST_NAMES)}`;
+            const borrowerName = idx === 1 ? 'Rajesh Deshmukh' : `${pick(FIRST_NAMES)} ${pick(LAST_NAMES)}`;
             const phone = `9${randInt(100000000, 999999999)}`;
             const phoneLast4 = phone.slice(-4);
             const pincode = pick(citySpec.pincodes);
             const address = `${randInt(11, 480)}, ${pick(STREET_LOCALITIES)}, ${citySpec.city}, ${citySpec.state} - ${pincode}`;
             const lat = Number((citySpec.lat + (rng() - 0.5) * 0.06).toFixed(5));
             const lng = Number((citySpec.lng + (rng() - 0.5) * 0.06).toFixed(5));
-            const emiAmount = loanType === 'PERSONAL_LOAN' ? randInt(4, 24) * 1000 : randInt(2, 7) * 500;
+            const emiAmount = idx === 1
+                ? 8000
+                : loanType === 'PERSONAL_LOAN'
+                    ? randInt(4, 24) * 1000
+                    : randInt(2, 7) * 500;
             const dpdRoll = rng();
-            const dpd = dpdRoll < 0.34
-                ? randInt(5, 30)
-                : dpdRoll < 0.68
-                    ? randInt(31, 60)
-                    : dpdRoll < 0.88
-                        ? randInt(61, 90)
-                        : randInt(91, 145);
+            const dpd = idx === 1
+                ? 46
+                : dpdRoll < 0.34
+                    ? randInt(5, 30)
+                    : dpdRoll < 0.68
+                        ? randInt(31, 60)
+                        : dpdRoll < 0.88
+                            ? randInt(61, 90)
+                            : randInt(91, 145);
             const dpdBucket = computeDpdBucket(dpd);
-            const missedEmiCount = Math.max(1, Math.min(6, Math.ceil(dpd / 28)));
-            const originalOutstanding = emiAmount * (missedEmiCount + randInt(2, 10));
+            const missedEmiCount = idx === 1 ? 2 : Math.max(1, Math.min(6, Math.ceil(dpd / 28)));
+            const originalOutstanding = idx === 1 ? 48000 : emiAmount * (missedEmiCount + randInt(2, 10));
             const statusRoll = rng();
             let status = 'OVERDUE';
-            if (statusRoll < 0.16)
-                status = 'PAID';
-            else if (statusRoll < 0.3)
-                status = 'PROMISED';
-            else if (statusRoll < 0.35)
-                status = 'PAYMENT_PENDING';
-            else if (statusRoll < 0.39)
-                status = 'DISPUTED';
-            else if (statusRoll < 0.45)
-                status = 'ESCALATED';
-            else if (statusRoll < 0.5)
-                status = 'RESTRUCTURE';
+            if (idx !== 1) {
+                if (statusRoll < 0.16)
+                    status = 'PAID';
+                else if (statusRoll < 0.3)
+                    status = 'PROMISED';
+                else if (statusRoll < 0.35)
+                    status = 'PAYMENT_PENDING';
+                else if (statusRoll < 0.39)
+                    status = 'DISPUTED';
+                else if (statusRoll < 0.45)
+                    status = 'ESCALATED';
+                else if (statusRoll < 0.5)
+                    status = 'RESTRUCTURE';
+            }
             const outstandingAmount = status === 'PAID' ? 0 : originalOutstanding;
             const overdueAmount = status === 'PAID'
                 ? 0
@@ -622,7 +635,7 @@ export function seedDatabase(db, options) {
                     ? randInt(1, 2)
                     : 0;
             const noContactCount = rng() < 0.25 ? randInt(1, 3) : 0;
-            const lang = rng() < 0.68 ? citySpec.language : 'en';
+            const lang = idx === 1 ? 'mr' : rng() < 0.68 ? citySpec.language : 'en';
             const smsConsent = rng() < 0.94 ? 1 : 0;
             const waConsent = rng() < 0.9 ? 1 : 0;
             const emailConsent = rng() < 0.85 ? 1 : 0;
@@ -636,7 +649,17 @@ export function seedDatabase(db, options) {
             let latestSentiment = null;
             let hardshipFlag = status === 'RESTRUCTURE' ? 1 : 0;
             const hasSeedNote = idx <= 90 || rng() < 0.2;
-            const chosenNote = hasSeedNote ? pickRegionalNote(citySpec) : null;
+            const chosenNote = idx === 1
+                ? {
+                    lang: 'mr',
+                    text: 'माझी नोकरी सुटली आहे, पुढच्या महिन्यात हप्ता भरतो.',
+                    reason: 'JOB_LOSS',
+                    sentiment: -0.62,
+                    hardship: 1,
+                }
+                : hasSeedNote
+                    ? pickRegionalNote(citySpec)
+                    : null;
             if (chosenNote) {
                 latestSentiment = chosenNote.sentiment;
                 if (chosenNote.hardship)

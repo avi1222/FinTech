@@ -1,14 +1,60 @@
 import { Router } from 'express';
 import { getDb } from '../db/connection.js';
-import { authenticate, requireRole } from '../middleware/auth.js';
+import { authenticate, buildCaseScopeSql, requireRole, } from '../middleware/auth.js';
 import { verifyAuditChain } from '../services/auditService.js';
 const router = Router();
-function buildAuditFilter(query) {
-    const conditions = [];
-    const params = [];
+function buildAuditScopeSql(user) {
+    if (user.role === 'EXECUTIVE') {
+        return { sql: '1=1', params: [] };
+    }
+    const caseScope = buildCaseScopeSql(user, 'c');
+    let userScopeSql = 'u.id = ?';
+    let userScopeParams = [user.id];
+    if (user.role === 'L2_MANAGER') {
+        userScopeSql = '(u.id = ? OR u.manager_id = ?)';
+        userScopeParams = [user.id, user.id];
+    }
+    else if (user.role === 'L1_MANAGER') {
+        const states = user.regionStates.length > 0 ? user.regionStates : user.state ? [user.state] : [];
+        if (states.length > 0) {
+            userScopeSql = `(u.id = ? OR u.state IN (${states.map(() => '?').join(',')}))`;
+            userScopeParams = [user.id, ...states];
+        }
+    }
+    const clauses = [
+        `(a.entity_type = 'case' AND a.entity_id IN (SELECT c.id FROM cases c WHERE ${caseScope.sql}))`,
+        `(a.entity_type = 'borrower_note' AND a.entity_id IN (SELECT bn.id FROM borrower_notes bn JOIN cases c ON c.id = bn.case_id WHERE ${caseScope.sql}))`,
+        `(a.entity_type = 'nudge' AND a.entity_id IN (SELECT n.id FROM nudges n JOIN cases c ON c.id = n.case_id WHERE ${caseScope.sql}))`,
+        `(a.entity_type = 'promise' AND a.entity_id IN (SELECT p.id FROM promises p JOIN cases c ON c.id = p.case_id WHERE ${caseScope.sql}))`,
+        `(a.entity_type = 'visit_checkin' AND a.entity_id IN (SELECT v.id FROM visit_checkins v JOIN cases c ON c.id = v.case_id WHERE ${caseScope.sql}))`,
+        `(a.entity_type = 'user' AND a.actor_id IN (SELECT u.id FROM users u WHERE ${userScopeSql}))`,
+    ];
+    const params = [
+        ...caseScope.params,
+        ...caseScope.params,
+        ...caseScope.params,
+        ...caseScope.params,
+        ...caseScope.params,
+        ...userScopeParams,
+    ];
+    if (user.role === 'L1_MANAGER') {
+        clauses.push(`(a.entity_type IN ('system_config', 'model_proposal'))`);
+    }
+    return {
+        sql: `(${clauses.join(' OR ')})`,
+        params,
+    };
+}
+function buildAuditFilter(query, user) {
+    const scope = buildAuditScopeSql(user);
+    const conditions = [scope.sql];
+    const params = [...scope.params];
     if (query.action && query.action !== 'ALL') {
         conditions.push('a.action = ?');
         params.push(String(query.action));
+    }
+    else if (query.includeLogins !== 'true') {
+        conditions.push("a.action != 'USER_LOGIN'");
     }
     if (query.actorId && query.actorId !== 'ALL') {
         conditions.push('a.actor_id = ?');
@@ -42,7 +88,7 @@ router.get('/', authenticate, requireRole('L2_MANAGER', 'L1_MANAGER', 'EXECUTIVE
     const page = Math.max(1, Number(req.query.page || 1));
     const limit = Math.min(200, Math.max(10, Number(req.query.limit || 50)));
     const offset = (page - 1) * limit;
-    const { whereSql, params } = buildAuditFilter(req.query);
+    const { whereSql, params } = buildAuditFilter(req.query, req.user);
     const totalRow = db
         .prepare(`SELECT COUNT(*) as total FROM audit_logs a ${whereSql}`)
         .get(...params);
@@ -72,7 +118,7 @@ router.get('/', authenticate, requireRole('L2_MANAGER', 'L1_MANAGER', 'EXECUTIVE
 });
 router.get('/export.csv', authenticate, requireRole('L2_MANAGER', 'L1_MANAGER', 'EXECUTIVE'), (req, res) => {
     const db = getDb();
-    const { whereSql, params } = buildAuditFilter(req.query);
+    const { whereSql, params } = buildAuditFilter(req.query, req.user);
     const rows = db
         .prepare(`SELECT a.seq_no, a.created_at, a.actor_id, a.actor_role, a.action, a.entity_type, a.entity_id, a.prev_hash, a.entry_hash
          FROM audit_logs a

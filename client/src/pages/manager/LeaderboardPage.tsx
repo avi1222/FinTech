@@ -21,6 +21,8 @@ interface LeaderboardRow {
   compositeScore: number;
   streakDays: number;
   weeklyTargetInr: number;
+  targetAttainmentPct?: number;
+  lowSample?: boolean;
 }
 
 export function LeaderboardPage() {
@@ -91,7 +93,19 @@ export function LeaderboardPage() {
               {rows.map((r, idx) => (
                 <tr key={r.agentId} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
                   <td className="py-3 px-4 font-bold tabular-nums">#{idx + 1}</td>
-                  <td className="py-3 px-4 font-semibold">{r.name}</td>
+                  <td className="py-3 px-4 font-semibold">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span>{r.name}</span>
+                      {r.lowSample && (
+                        <span
+                          className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-bold"
+                          title="Low sample warning: fewer than 10 assigned cases"
+                        >
+                          Low sample (n&lt;10)
+                        </span>
+                      )}
+                    </div>
+                  </td>
                   <td className="py-3 px-4">
                     {r.city}, {r.state}
                   </td>
@@ -100,7 +114,7 @@ export function LeaderboardPage() {
                       {formatINR(r.weeklyRecoveredInr)}
                     </div>
                     <div className="text-[10px] text-slate-400">
-                      Target {formatINR(r.weeklyTargetInr)}
+                      Target {formatINR(r.weeklyTargetInr)} ({r.targetAttainmentPct ?? Math.round((r.weeklyRecoveredInr / Math.max(1, r.weeklyTargetInr)) * 100)}%)
                     </div>
                   </td>
                   <td className="py-3 px-4 text-right tabular-nums">

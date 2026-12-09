@@ -25,6 +25,7 @@
 | 13 | **Phase 3 Differentiators (A–H)** | Public tour, borrower portal, NBA override, Route, Dossier PDF, Simulator, Scale benchmark | Implemented all 8 differentiators; fixed `scale.ts` production `dist/` path lookup for `loadTestReport.json` | `scale-page.png`, `borrower-portal.png`, `case-detail-reasons.png`, `routePlanner.test.ts`, `loadTest.ts` |
 | 14 | **Phase 4 PWA, Security, Fonts & Chunking** | Google Fonts blocked offline >5s; Vite bundle 1,009 kB | Removed blocking Google Fonts stylesheet; added `manualChunks` (`max 395.82 kB`, 0 warnings); `/health`, `/api/auth/refresh`, strict CORS, PWA manifest + maskable icon + `/sw.js` + `/offline.html` + `404` | `audit_pwa_perf.mjs`: FCP `264 ms`, `domContentLoaded 223 ms`, `swRegistered: true`, `imgsWithoutAlt: 0` |
 | 15 | **Phase 5 E2E & Verification** | Needed multi-run E2E, full unit suite, screenshots, docs | Added 6 new test files (31 tests total), Playwright `e2e/demo.spec.ts`, 10 PNGs in `/SCREENSHOTS/` | `npm test` (10/10 files, 31/31 PASS), `npm run test:e2e` **passed 3 consecutive times** (`7.6s` each) |
+| 16 | **Final Demo Hardening (Role Scoping, Backtest, Payment Reconciliation, Hero Case, `/demo-check`)** | Scale/Audit/Sentiment/Payments had unscoped queries; public reset-demo; Model Review lacked time-split backtest & Model Card; paying overdue wiped total outstanding; needed Hero Case & `/demo-check` | Scoped Scale, Audit, Sentiment, Payments, Allocation, Leaderboard; locked `reset-demo` to Executive; added 70/30 time-split coordinate-search backtest + Model Card + Fairness Check; reconciled all `recoveredInr` to `CAPTURED` `payment_attempts` & fixed overdue-vs-total settlement; added `case-0001` Nashik/Marathi Hero Case & `/demo-check` (12 checks) | `npm test` (**13/13 files, 37/37 PASS**), `npm run test:e2e` (PASS), `full-audit-screenshots.spec.ts` (PASS, 4 roles @ 1440px & 390px), `/demo-check` (**12/12 PASS in 82.75 ms**) |
 
 ---
 
@@ -74,7 +75,7 @@ PUBLIC_BASE_URL=http://127.0.0.1:4000 NODE_ENV=production npm run start
 ## 5. Post-Deploy Verification Checklist
 
 - [ ] **Health Check:** `GET /api/health` returns HTTP `200` with `"status": "ok"`, `"dbOk": true`, `"totalCases": 3000`, `"auditEntries": >= 6000`.
-- [ ] **Demo Reset:** `POST /api/public/reset-demo` returns `200` with `"cases": 3000`; Landing page (`/`) renders 3 live stats cleanly.
+- [ ] **Demo Reset & Self-Check:** Authenticated Executive `POST /api/public/reset-demo` returns `200` with `"cases": 3000` (unauthenticated returns `401`); `/demo-check` reports `12/12` green checks.
 - [ ] **All 4 Role Logins:** Verify 1-click or password login (`RecoverIQ@2026`) works for `exec@recoveriq.in`, `l1.west@recoveriq.in`, `l2.pune@recoveriq.in`, and `agent.pune1@recoveriq.in` (redirecting to `/agent`).
 - [ ] **Map Tiles Load:** Visit `/dashboard`, `/sentiment`, and `/agent/route` -> DevTools Network confirms `200` on Esri/CARTO tiles (or GeoJSON vector renders cleanly with zero `"Access blocked"` text or failed tile errors).
 - [ ] **Short Link & Webhook Roundtrip:** Dispatch a nudge -> open `/p/<code>` in an incognito window -> complete mock checkout -> verify case transitions `PAYMENT_PENDING -> PAID` and appears in `/audit` with green integrity verification.

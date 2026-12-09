@@ -69,7 +69,17 @@ router.get('/overview', authenticate, (req: AuthedRequest, res) => {
   );
 
   const cityMap = new Map(cityRows.map((r) => [r.city, r]));
-  const cities = CITIES.map((spec) => {
+  const user = req.user!;
+  const scopedCitiesSpec = CITIES.filter((spec) => {
+    if (user.role === 'EXECUTIVE') return true;
+    if (user.role === 'L1_MANAGER') {
+      const states = user.regionStates.length > 0 ? user.regionStates : user.state ? [user.state] : [];
+      return states.includes(spec.state);
+    }
+    return cityMap.has(spec.city);
+  });
+
+  const cities = scopedCitiesSpec.map((spec) => {
     const stats = cityMap.get(spec.city);
     const top = topReasonStmt.get(...scope.params, spec.city) as
       | { reason: string; cnt: number }
@@ -97,7 +107,8 @@ router.get('/overview', authenticate, (req: AuthedRequest, res) => {
       lat: spec.lat,
       lng: spec.lng,
       sampleSize,
-      smallSampleWarning: sampleSize > 0 && sampleSize < 10,
+      smallSampleWarning: sampleSize > 0 && sampleSize < 30,
+      insufficientData: sampleSize < 10,
       avgSentiment: Number(avg.toFixed(2)),
       positiveCount: posCount,
       neutralCount: neuCount,

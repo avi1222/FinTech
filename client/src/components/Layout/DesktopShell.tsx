@@ -38,6 +38,7 @@ const NAV_ITEMS = [
   { to: '/simulator', label: 'Impact Simulator', icon: Calculator, roles: ['L1_MANAGER', 'EXECUTIVE'] },
   { to: '/scale', label: 'Scale & Load Test', icon: Server, roles: ['L1_MANAGER', 'EXECUTIVE'] },
   { to: '/settings', label: 'Settings', icon: Settings, roles: ['L1_MANAGER', 'EXECUTIVE'] },
+  { to: '/demo-check', label: 'Demo Self-Check', icon: Sparkles, roles: ['EXECUTIVE'] },
 ];
 
 export function DesktopShell({
@@ -141,8 +142,18 @@ export function DesktopShell({
           )}
           <div className="text-xs">
             <div className="font-semibold text-white truncate">{user?.name}</div>
-            <div className="text-slate-400 text-[11px]">
-              {user?.role.replace('_', ' ')} {user?.state ? `· ${user.state}` : '· All Portfolios'}
+            <div className="text-slate-400 text-[11px] leading-snug">
+              {user?.role === 'EXECUTIVE'
+                ? 'Executive, All Portfolios (5 States)'
+                : user?.role === 'L1_MANAGER'
+                  ? `L1 Manager, ${
+                      user.regionStates?.length
+                        ? user.regionStates.join(' + ')
+                        : user.state || 'Assigned Region'
+                    }`
+                  : user?.role === 'L2_MANAGER'
+                    ? `L2 Manager, ${user.city || user.state || 'Assigned Branch'}`
+                    : `Agent, ${user?.city || user?.state || 'Own Cases'}`}
             </div>
           </div>
         </div>

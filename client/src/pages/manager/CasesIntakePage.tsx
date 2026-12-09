@@ -360,13 +360,31 @@ export function CasesIntakePage() {
                           </div>
                         </div>
                       </td>
-                      <td className="py-3 px-3 max-w-[180px]">
-                        <div className="font-semibold text-[#0F2942] dark:text-slate-100 line-clamp-2">
+                      <td className="py-3 px-3 max-w-[240px]">
+                        <div
+                          className="font-semibold text-[#0F2942] dark:text-slate-100"
+                          title={`${c.nextBestAction?.action || 'Review account'} — ${(c.nextBestAction?.reasons || []).join(' | ')}`}
+                        >
                           {c.nextBestAction?.action || 'Review account'}
                         </div>
                         <div className="text-[10px] text-slate-500">
                           {c.nextBestAction?.timing || ''}
                         </div>
+                        {c.nextBestAction?.reasons?.[0] && (
+                          <details className="mt-0.5 text-[10px] text-slate-500">
+                            <summary
+                              className="cursor-pointer truncate hover:text-slate-700 dark:hover:text-slate-200"
+                              title={c.nextBestAction.reasons.join(' · ')}
+                            >
+                              {c.nextBestAction.reasons[0]}
+                            </summary>
+                            <ul className="mt-1 space-y-0.5 pl-3 list-disc text-slate-600 dark:text-slate-300">
+                              {c.nextBestAction.reasons.map((r, idx) => (
+                                <li key={idx}>{r}</li>
+                              ))}
+                            </ul>
+                          </details>
+                        )}
                       </td>
                       <td className="py-3 px-3 space-y-1">
                         <div>

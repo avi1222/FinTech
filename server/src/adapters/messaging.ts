@@ -31,19 +31,19 @@ export interface MessagingAdapter {
 const TEMPLATES: Record<TemplateCode, Record<LanguageCode, string>> = {
   REMINDER_SOFT: {
     en: '{{lender}}: Dear {{name}}, friendly reminder that Overdue now for A/C XX{{last4}} is {{amt}}. Pay at your convenience via UPI/Card or choose a promise date: {{link}} | Helpline: {{help}} | Reply STOP to opt out.',
-    hi: '{{lender}}: नमस्ते {{name}}, खाते XX{{last4}} पर अभी बकाया (Overdue now) राशि {{amt}} है। सुविधा अनुसार UPI से भुगतान या तारीख चुनें: {{link}} | हेल्पलाइन: {{help}} | बंद करने हेतु STOP भेजें।',
-    mr: '{{lender}}: नमस्कार {{name}}, खाते XX{{last4}} साठी सध्या थकीत (Overdue now) रक्कम {{amt}} आहे. सोयीने UPI द्वारे भरा किंवा तारीख निवडा: {{link}} | मदत: {{help}} | STOP पाठवून बंद करा.',
-    kn: '{{lender}}: ನಮಸ್ಕಾರ {{name}}, ಖಾತೆ XX{{last4}} ಗೆ ಪ್ರಸ್ತುತ ಬಾಕಿ (Overdue now) {{amt}} ಇದೆ. ಅನುಕೂಲಕ್ಕೆ ತಕ್ಕಂತೆ UPI ಮೂಲಕ ಪಾವತಿಸಿ: {{link}} | ಸಹಾಯವಾಣಿ: {{help}} | ನಿಲ್ಲಿಸಲು STOP ಕಳುಹಿಸಿ.',
-    gu: '{{lender}}: નમસ્તે {{name}}, ખાતા XX{{last4}} માટે હાલ બાકી (Overdue now) રકમ {{amt}} છે. અનુકૂળતાએ UPI થી ચૂકવો અથવા તારીખ પસંદ કરો: {{link}} | હેલ્પલાઇન: {{help}} | STOP મોકલી બંધ કરો.',
-    ta: '{{lender}}: வணக்கம் {{name}}, கணக்கு XX{{last4}} க்கு தற்போதைய நிலுவை (Overdue now) {{amt}}. வசதிக்கேற்ப UPI மூலம் செலுத்தலாம் அல்லது தேதி தேர்வு செய்யலாம்: {{link}} | உதவி: {{help}} | நிறுத்த STOP என அனுப்பவும்.',
+    hi: '{{lender}}: नमस्ते {{name}}, खाते XX{{last4}} पर अभी बकाया राशि {{amt}} है। सुविधा अनुसार UPI से भुगतान या तारीख चुनें: {{link}} | हेल्पलाइन: {{help}} | बंद करने हेतु STOP भेजें।',
+    mr: '{{lender}}: नमस्कार {{name}}, खाते XX{{last4}} साठी सध्या थकीत रक्कम {{amt}} आहे. सोयीने UPI द्वारे भरा किंवा तारीख निवडा: {{link}} | मदत: {{help}} | STOP पाठवून बंद करा.',
+    kn: '{{lender}}: ನಮಸ್ಕಾರ {{name}}, ಖಾತೆ XX{{last4}} ಗೆ ಪ್ರಸ್ತುತ ಬಾಕಿ {{amt}} ಇದೆ. ಅನುಕೂಲಕ್ಕೆ ತಕ್ಕಂತೆ UPI ಮೂಲಕ ಪಾವತಿಸಿ: {{link}} | ಸಹಾಯವಾಣಿ: {{help}} | ನಿಲ್ಲಿಸಲು STOP ಕಳುಹಿಸಿ.',
+    gu: '{{lender}}: નમસ્તે {{name}}, ખાતા XX{{last4}} માટે હાલ બાકી રકમ {{amt}} છે. અનુકૂળતાએ UPI થી ચૂકવો અથવા તારીખ પસંદ કરો: {{link}} | હેલ્પલાઇન: {{help}} | STOP મોકલી બંધ કરો.',
+    ta: '{{lender}}: வணக்கம் {{name}}, கணக்கு XX{{last4}} க்கு தற்போதைய நிலுவை {{amt}}. வசதிக்கேற்ப UPI மூலம் செலுத்தலாம் அல்லது தேதி தேர்வு செய்யலாம்: {{link}} | உதவி: {{help}} | நிறுத்த STOP என அனுப்பவும்.',
   },
   PAYMENT_LINK: {
     en: '{{lender}}: Hello {{name}}, Overdue now for A/C XX{{last4}} is {{amt}}. You can pay securely via UPI/Card or request support here: {{link}} | Helpline: {{help}} | Reply STOP to opt out.',
-    hi: '{{lender}}: नमस्ते {{name}}, खाते XX{{last4}} पर अभी बकाया (Overdue now) {{amt}} है। सुरक्षित UPI भुगतान या सहायता विकल्प के लिए देखें: {{link}} | हेल्पलाइन: {{help}} | STOP भेजकर रोकें।',
-    mr: '{{lender}}: नमस्कार {{name}}, खाते XX{{last4}} ची सध्या थकीत (Overdue now) रक्कम {{amt}} आहे. सुरक्षित UPI पेमेंट किंवा मदतीसाठी लिंक: {{link}} | मदत: {{help}} | STOP पाठवा.',
-    kn: '{{lender}}: ನಮಸ್ಕಾರ {{name}}, ಖಾತೆ XX{{last4}} ಪ್ರಸ್ತುತ ಬಾಕಿ (Overdue now) {{amt}} ಆಗಿದೆ. ಸುರಕ್ಷಿತ UPI ಪಾವತಿ ಅಥವಾ ಸಹಾಯಕ್ಕಾಗಿ: {{link}} | ಸಹಾಯವಾಣಿ: {{help}} | STOP ಕಳುಹಿಸಿ.',
-    gu: '{{lender}}: નમસ્તે {{name}}, ખાતા XX{{last4}} ની હાલ બાકી (Overdue now) રકમ {{amt}} છે. સુરક્ષિત UPI ચુકવણી અથવા મદદ માટે લિંક: {{link}} | હેલ્પલાઇન: {{help}} | STOP મોકલો.',
-    ta: '{{lender}}: வணக்கம் {{name}}, கணக்கு XX{{last4}} தற்போதைய நிலுவை (Overdue now) {{amt}}. பாதுகாப்பான UPI கட்டணம் அல்லது உதவிக்கு: {{link}} | உதவி: {{help}} | STOP என அனுப்பவும்.',
+    hi: '{{lender}}: नमस्ते {{name}}, खाते XX{{last4}} पर अभी बकाया {{amt}} है। सुरक्षित UPI भुगतान या सहायता विकल्प के लिए देखें: {{link}} | हेल्पलाइन: {{help}} | STOP भेजकर रोकें।',
+    mr: '{{lender}}: नमस्कार {{name}}, खाते XX{{last4}} ची सध्या थकीत रक्कम {{amt}} आहे. सुरक्षित UPI पेमेंट किंवा मदतीसाठी लिंक: {{link}} | मदत: {{help}} | STOP पाठवा.',
+    kn: '{{lender}}: ನಮಸ್ಕಾರ {{name}}, ಖಾತೆ XX{{last4}} ಪ್ರಸ್ತುತ ಬಾಕಿ {{amt}} ಆಗಿದೆ. ಸುರಕ್ಷಿತ UPI ಪಾವತಿ ಅಥವಾ ಸಹಾಯಕ್ಕಾಗಿ: {{link}} | ಸಹಾಯವಾಣಿ: {{help}} | STOP ಕಳುಹಿಸಿ.',
+    gu: '{{lender}}: નમસ્તે {{name}}, ખાતા XX{{last4}} ની હાલ બાકી રકમ {{amt}} છે. સુરક્ષિત UPI ચુકવણી અથવા મદદ માટે લિંક: {{link}} | હેલ્પલાઇન: {{help}} | STOP મોકલો.',
+    ta: '{{lender}}: வணக்கம் {{name}}, கணக்கு XX{{last4}} தற்போதைய நிலுவை {{amt}}. பாதுகாப்பான UPI கட்டணம் அல்லது உதவிக்கு: {{link}} | உதவி: {{help}} | STOP என அனுப்பவும்.',
   },
   RESTRUCTURE_OFFER: {
     en: '{{lender}}: Dear {{name}}, we are here to support you with A/C XX{{last4}} (Overdue now {{amt}}). Explore flexible payment dates or hardship assistance: {{link}} | Care Desk: {{help}} | Reply STOP to opt out.',
@@ -55,11 +55,11 @@ const TEMPLATES: Record<TemplateCode, Record<LanguageCode, string>> = {
   },
   FIRM_NOTICE: {
     en: '{{lender}} Account Update (A/C XX{{last4}}): Overdue now {{amt}} remains unpaid. Please review options, share a payment date, or raise a query here: {{link}} | Helpline: {{help}} | Reply STOP to opt out.',
-    hi: '{{lender}} खाता सूचना (XX{{last4}}): अभी बकाया (Overdue now) {{amt}} शेष है। कृपया भुगतान विकल्प देखें, नई तारीख दर्ज करें या सहायता लें: {{link}} | हेल्पलाइन: {{help}} | STOP भेजें।',
-    mr: '{{lender}} खाते अद्यतन (XX{{last4}}): सध्या थकीत (Overdue now) {{amt}} शिल्लक आहे. कृपया पेमेंट पर्याय पहा, तारीख कळवा किंवा तक्रार नोंदवा: {{link}} | मदत: {{help}} | STOP पाठवा.',
-    kn: '{{lender}} ಖಾತೆ ಮಾಹಿತಿ (XX{{last4}}): ಪ್ರಸ್ತುತ ಬಾಕಿ (Overdue now) {{amt}} ಬಾಕಿ ಇದೆ. ದಯವಿಟ್ಟು ಪಾವತಿ ಆಯ್ಕೆ ಅಥವಾ ದಿನಾಂಕವನ್ನು ತಿಳಿಸಿ: {{link}} | ಸಹಾಯ: {{help}} | STOP ಕಳುಹಿಸಿ.',
-    gu: '{{lender}} ખાતા સૂચના (XX{{last4}}): હાલ બાકી (Overdue now) {{amt}} બાકી છે. કૃપા કરીને ચુકવણી વિકલ્પ જુઓ અથવા તારીખ જણાવો: {{link}} | હેલ્પલાઇન: {{help}} | STOP મોકલો.',
-    ta: '{{lender}} கணக்கு தகவல் (XX{{last4}}): தற்போதைய நிலுவை (Overdue now) {{amt}} நிலுவையில் உள்ளது. விருப்பங்களை பார்க்க அல்லது தேதி தெரிவிக்க: {{link}} | உதவி: {{help}} | STOP என அனுப்பவும்.',
+    hi: '{{lender}} खाता सूचना (XX{{last4}}): अभी बकाया राशि {{amt}} शेष है। कृपया भुगतान विकल्प देखें, नई तारीख दर्ज करें या सहायता लें: {{link}} | हेल्पलाइन: {{help}} | STOP भेजें।',
+    mr: '{{lender}} खाते अद्यतन (XX{{last4}}): सध्या थकीत रक्कम {{amt}} शिल्लक आहे. कृपया पेमेंट पर्याय पहा, तारीख कळवा किंवा तक्रार नोंदवा: {{link}} | मदत: {{help}} | STOP पाठवा.',
+    kn: '{{lender}} ಖಾತೆ ಮಾಹಿತಿ (XX{{last4}}): ಪ್ರಸ್ತುತ ಬಾಕಿ {{amt}} ಬಾಕಿ ಇದೆ. ದಯವಿಟ್ಟು ಪಾವತಿ ಆಯ್ಕೆ ಅಥವಾ ದಿನಾಂಕವನ್ನು ತಿಳಿಸಿ: {{link}} | ಸಹಾಯ: {{help}} | STOP ಕಳುಹಿಸಿ.',
+    gu: '{{lender}} ખાતા સૂચના (XX{{last4}}): હાલ બાકી રકમ {{amt}} બાકી છે. કૃપા કરીને ચુકવણી વિકલ્પ જુઓ અથવા તારીખ જણાવો: {{link}} | હેલ્પલાઇન: {{help}} | STOP મોકલો.',
+    ta: '{{lender}} கணக்கு தகவல் (XX{{last4}}): தற்போதைய நிலுவை {{amt}} நிலுவையில் உள்ளது. விருப்பங்களை பார்க்க அல்லது தேதி தெரிவிக்க: {{link}} | உதவி: {{help}} | STOP என அனுப்பவும்.',
   },
 };
 

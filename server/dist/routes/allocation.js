@@ -37,6 +37,18 @@ router.post('/reassign', authenticate, requireRole('L2_MANAGER', 'L1_MANAGER', '
         res.status(404).json({ error: 'Target agent not found' });
         return;
     }
+    const actor = req.user;
+    if (actor.role === 'L2_MANAGER' && targetAgent.manager_id !== actor.id) {
+        res.status(403).json({ error: 'Forbidden: target agent is outside your L2 team' });
+        return;
+    }
+    if (actor.role === 'L1_MANAGER') {
+        const states = actor.regionStates.length > 0 ? actor.regionStates : actor.state ? [actor.state] : [];
+        if (!targetAgent.state || !states.includes(targetAgent.state)) {
+            res.status(403).json({ error: 'Forbidden: target agent is outside your L1 region' });
+            return;
+        }
+    }
     const existing = db.prepare('SELECT * FROM cases WHERE id = ?').get(caseId);
     const prevAgent = existing.assigned_agent_id
         ? db.prepare('SELECT name FROM users WHERE id = ?').get(existing.assigned_agent_id)

@@ -3,7 +3,7 @@ import { getDb } from '../db/connection.js';
 import { getConfigValue } from '../db/migrations.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { logAudit } from '../services/auditService.js';
-import { applyApprovedProposal, generateLearningProposal, } from '../services/learningService.js';
+import { applyApprovedProposal, computeModelCard, generateLearningProposal, } from '../services/learningService.js';
 import { broadcastEvent } from '../services/sseService.js';
 const router = Router();
 function formatProposal(r) {
@@ -20,26 +20,31 @@ function formatProposal(r) {
         reviewedAt: r.reviewed_at,
     };
 }
-router.get('/proposals', authenticate, requireRole('L1_MANAGER', 'EXECUTIVE'), (_req, res) => {
+router.get('/proposals', authenticate, requireRole('L1_MANAGER', 'EXECUTIVE'), (req, res) => {
     const db = getDb();
+    const fairnessThreshold = Math.min(50, Math.max(1, Number(req.query.fairnessThreshold || 15)));
     let rows = db
         .prepare('SELECT * FROM model_proposals ORDER BY created_at DESC LIMIT 20')
         .all();
-    if (rows.length === 0) {
-        generateLearningProposal(db);
+    const hasBacktest = rows.length > 0 &&
+        Boolean(JSON.parse(String(rows[0].impact_summary_json || '{}')).backtest);
+    if (rows.length === 0 || !hasBacktest) {
+        generateLearningProposal(db, req.user);
         rows = db
             .prepare('SELECT * FROM model_proposals ORDER BY created_at DESC LIMIT 20')
             .all();
     }
     const currentWeights = getConfigValue(db, 'scoring_weights');
+    const modelCard = computeModelCard(db, req.user, fairnessThreshold);
     res.json({
         currentWeights,
         proposals: rows.map(formatProposal),
+        modelCard,
     });
 });
-router.post('/proposals/generate', authenticate, requireRole('L1_MANAGER', 'EXECUTIVE'), (_req, res) => {
+router.post('/proposals/generate', authenticate, requireRole('L1_MANAGER', 'EXECUTIVE'), (req, res) => {
     const db = getDb();
-    const proposal = generateLearningProposal(db);
+    const proposal = generateLearningProposal(db, req.user);
     res.status(201).json({ proposal });
 });
 router.post('/proposals/:id/approve', authenticate, requireRole('L1_MANAGER', 'EXECUTIVE'), (req, res) => {
@@ -60,6 +65,9 @@ router.post('/proposals/:id/reject', authenticate, requireRole('L1_MANAGER', 'EX
     const proposalId = String(req.params.id);
     const reviewNote = String(req.body?.reviewNote || 'Rejected — keeping current weights');
     const nowIso = new Date().toISOString();
+    const existingRow = db
+        .prepare('SELECT impact_summary_json FROM model_proposals WHERE id = ?')
+        .get(proposalId);
     const info = db
         .prepare("UPDATE model_proposals SET status = 'REJECTED', reviewed_by = ?, review_note = ?, reviewed_at = ? WHERE id = ? AND status = 'PENDING'")
         .run(req.user.id, reviewNote, nowIso, proposalId);
@@ -67,13 +75,18 @@ router.post('/proposals/:id/reject', authenticate, requireRole('L1_MANAGER', 'EX
         res.status(404).json({ error: 'Pending model proposal not found' });
         return;
     }
+    const impactSummary = existingRow ? JSON.parse(existingRow.impact_summary_json || '{}') : {};
     logAudit(db, {
         actorId: req.user.id,
         actorRole: req.user.role,
         action: 'MODEL_WEIGHTS_REJECTED',
         entityType: 'model_proposal',
         entityId: proposalId,
-        after: { reviewNote },
+        after: {
+            actorName: req.user.name,
+            reviewNote,
+            backtestMetrics: impactSummary.backtest || null,
+        },
         ipAddress: req.ip,
         userAgent: req.get('user-agent') || undefined,
     });

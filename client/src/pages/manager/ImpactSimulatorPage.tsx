@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Calculator, Info } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
 import { formatINR, formatINRCompact } from '../../lib/format';
+import { useAuth } from '../../context/AuthContext';
 import { SkeletonCard } from '../../components/ui/Skeleton';
 
 interface SimBaseData {
@@ -22,6 +23,7 @@ interface SimBaseData {
 }
 
 export function ImpactSimulatorPage() {
+  const { user } = useAuth();
   const [base, setBase] = useState<SimBaseData | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -71,9 +73,16 @@ export function ImpactSimulatorPage() {
             Compares spreadsheet-led collections against RecoverIQ on the seeded synthetic portfolio. Every figure is formula-driven.
           </p>
         </div>
-        <span className="px-3 py-1 rounded-full bg-amber-100 text-amber-900 text-xs font-bold">
-          Simulated on synthetic data
-        </span>
+        <div className="flex items-center gap-2 flex-wrap">
+          {user?.role === 'L1_MANAGER' && (
+            <span className="px-3 py-1 rounded-full bg-indigo-100 text-indigo-900 text-xs font-bold">
+              Scoped Read-Only: {user.regionStates.join(' + ') || user.state}
+            </span>
+          )}
+          <span className="px-3 py-1 rounded-full bg-amber-100 text-amber-900 text-xs font-bold">
+            Simulated on synthetic data
+          </span>
+        </div>
       </div>
 
       {/* Editable Assumptions */}

@@ -8,6 +8,7 @@ import { config } from './config.js';
 import { getDb } from './db/connection.js';
 import { runMigrations } from './db/migrations.js';
 import { seedDatabase } from './db/seed.js';
+import { runDemoSelfCheck } from './services/selfCheckService.js';
 import { apiRateLimiter } from './middleware/rateLimit.js';
 import allocationRoutes from './routes/allocation.js';
 import auditRoutes from './routes/audit.js';
@@ -157,7 +158,11 @@ const isMain = process.argv[1] && process.argv[1].endsWith('index.ts') ||
 if (isMain) {
     const app = createApp();
     app.listen(config.port, () => {
-        console.log(`[RecoverIQ] API server listening on http://localhost:${config.port}`);
+        console.log(`[RecoverIQ] API server listening on port ${config.port}`);
+        if (config.nodeEnv !== 'production') {
+            const report = runDemoSelfCheck(getDb());
+            console.log(`[RecoverIQ Self-Check] ${report.passedCount}/${report.totalCount} checks passed in ${report.totalDurationMs} ms`);
+        }
         if (config.keepAliveUrl) {
             setInterval(() => {
                 fetch(config.keepAliveUrl).catch(() => undefined);

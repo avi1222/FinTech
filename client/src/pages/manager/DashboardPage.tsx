@@ -144,6 +144,7 @@ export function DashboardPage() {
   const [showAssumptions, setShowAssumptions] = useState(false);
   const [econForm, setEconForm] = useState<EconomicsAssumptions | null>(null);
   const [econMsg, setEconMsg] = useState<string | null>(null);
+  const [deflectionSharePct, setDeflectionSharePct] = useState(60);
 
   const loadDashboard = async () => {
     setError(null);
@@ -475,7 +476,7 @@ export function DashboardPage() {
           )}
 
           {data.pilotToScale && (
-            <div className="p-3.5 rounded-xl bg-[#0F2942] text-white space-y-1.5 text-xs">
+            <div className="p-3.5 rounded-xl bg-[#0F2942] text-white space-y-2 text-xs">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-bold text-amber-300">Pilot-to-Scale Projection</span>
                 <span className="text-[10px] px-2 py-0.5 rounded bg-white/15 text-amber-200">
@@ -495,14 +496,32 @@ export function DashboardPage() {
                   Save {formatINR(data.pilotToScale.netSavingPerDeflectedCase)}/case
                 </span>
               </div>
+              <label className="block pt-1">
+                <div className="flex justify-between text-[11px] text-slate-200">
+                  <span>Share of digital cases that would otherwise be field visits</span>
+                  <span className="font-mono font-bold text-amber-300">{deflectionSharePct}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={10}
+                  max={100}
+                  step={5}
+                  value={deflectionSharePct}
+                  onChange={(e) => setDeflectionSharePct(Number(e.target.value))}
+                  className="w-full mt-1 accent-amber-400"
+                />
+              </label>
               <div className="flex justify-between">
                 <span>Projected Monthly Opex Deflection</span>
                 <span className="font-bold text-emerald-300 tabular-nums">
-                  {formatINRCompact(data.pilotToScale.estimatedMonthlyOpexSavedInr)} / mo
+                  {formatINRCompact(
+                    Math.round(data.pilotToScale.estimatedMonthlyOpexSavedInr * (deflectionSharePct / 100))
+                  )}{' '}
+                  / mo
                 </span>
               </div>
               <div className="text-[10px] text-slate-300 font-mono pt-1 border-t border-white/10">
-                {data.pilotToScale.formula}
+                Formula: {deflectionSharePct}% × {data.pilotToScale.formula}
               </div>
             </div>
           )}

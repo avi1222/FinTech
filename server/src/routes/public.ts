@@ -1,6 +1,8 @@
 import { Router } from 'express';
 import { getDb } from '../db/connection.js';
 import { seedDatabase } from '../db/seed.js';
+import { authenticate, requireRole, type AuthedRequest } from '../middleware/auth.js';
+import { authRateLimiter } from '../middleware/rateLimit.js';
 
 const router = Router();
 
@@ -12,7 +14,7 @@ router.get('/summary', (_req, res) => {
         COUNT(*) as totalCases,
         SUM(CASE WHEN status = 'PAID' THEN 1 ELSE 0 END) as paidCases,
         SUM(original_outstanding) as totalOriginalInr,
-        SUM(CASE WHEN status = 'PAID' THEN original_outstanding ELSE (original_outstanding - outstanding_amount) END) as recoveredInr
+        COALESCE((SELECT SUM(amount) FROM payment_attempts WHERE status = 'CAPTURED'), 0) as recoveredInr
        FROM cases`
     )
     .get() as {
@@ -59,15 +61,21 @@ router.get('/summary', (_req, res) => {
   });
 });
 
-// Public demo reset for Judge Mode convenience (restores deterministic synthetic dataset)
-router.post('/reset-demo', (_req, res) => {
-  const db = getDb();
-  const result = seedDatabase(db, { reset: true });
-  res.json({
-    ok: true,
-    message: 'Demo dataset reset cleanly to 3,000 synthetic accounts.',
-    ...result,
-  });
-});
+// Executive-only demo reset (prevents public visitors from wiping data)
+router.post(
+  '/reset-demo',
+  authenticate,
+  requireRole('EXECUTIVE'),
+  authRateLimiter,
+  (_req: AuthedRequest, res) => {
+    const db = getDb();
+    const result = seedDatabase(db, { reset: true });
+    res.json({
+      ok: true,
+      message: 'Demo dataset reset cleanly to 3,000 synthetic accounts.',
+      ...result,
+    });
+  }
+);
 
 export default router;

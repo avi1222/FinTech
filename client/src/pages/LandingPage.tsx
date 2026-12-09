@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
+import { apiFetch } from '../lib/api';
 import { formatINRCompact } from '../lib/format';
 
 interface PublicSummary {
@@ -70,7 +71,7 @@ const ROLE_CARDS = [
 ];
 
 export function LandingPage({ onStartTour }: { onStartTour: () => void }) {
-  const { login } = useAuth();
+  const { user, login } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const navigate = useNavigate();
 
@@ -106,13 +107,23 @@ export function LandingPage({ onStartTour }: { onStartTour: () => void }) {
   };
 
   const handleResetDemo = async () => {
+    if (user?.role !== 'EXECUTIVE') {
+      setResetMsg('Executive login required to reset demo data.');
+      return;
+    }
+    if (!window.confirm('Reset the synthetic demo database back to 3,000 seeded accounts?')) {
+      return;
+    }
     setResetting(true);
     setResetMsg(null);
     try {
-      const res = await fetch('/api/public/reset-demo', { method: 'POST' });
-      const data = await res.json();
+      const data = await apiFetch<{ message?: string }>('/api/public/reset-demo', {
+        method: 'POST',
+      });
       setResetMsg(data.message || 'Demo dataset reset cleanly.');
       loadSummary();
+    } catch (err) {
+      setResetMsg((err as Error).message || 'Failed to reset demo dataset.');
     } finally {
       setResetting(false);
     }
@@ -142,14 +153,16 @@ export function LandingPage({ onStartTour }: { onStartTour: () => void }) {
           </div>
 
           <div className="flex items-center gap-2">
-            <button
-              onClick={handleResetDemo}
-              disabled={resetting}
-              className="px-3 py-1.5 rounded-xl border border-slate-300 dark:border-[#223247] text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
-            >
-              <RotateCcw className={`w-3.5 h-3.5 ${resetting ? 'animate-spin' : ''}`} />
-              <span>{resetting ? 'Resetting...' : 'Reset demo'}</span>
-            </button>
+            {user?.role === 'EXECUTIVE' && (
+              <button
+                onClick={handleResetDemo}
+                disabled={resetting}
+                className="px-3 py-1.5 rounded-xl border border-slate-300 dark:border-[#223247] text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
+              >
+                <RotateCcw className={`w-3.5 h-3.5 ${resetting ? 'animate-spin' : ''}`} />
+                <span>{resetting ? 'Resetting...' : 'Reset demo'}</span>
+              </button>
+            )}
             <button
               onClick={toggleTheme}
               className="p-2 rounded-xl border border-slate-200 dark:border-[#223247]"

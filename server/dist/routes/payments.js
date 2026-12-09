@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { paymentGateway } from '../adapters/paymentGateway.js';
 import { getDb } from '../db/connection.js';
 import { getConfigValue } from '../db/migrations.js';
-import { assertCaseInScope, authenticate, requireRole, } from '../middleware/auth.js';
+import { assertCaseInScope, authenticate, buildCaseScopeSql, requireRole, } from '../middleware/auth.js';
 import { withIdempotency } from '../middleware/idempotency.js';
 import { logAudit } from '../services/auditService.js';
 import { getSimulatedDateStr } from '../services/clockService.js';
@@ -78,18 +78,28 @@ export function processVerifiedWebhook(rawBody, signature, ipAddress, userAgent)
          SET status = 'CAPTURED', receipt_no = ?, utr = ?, updated_at = ?
          WHERE id = ?`).run(receiptNo, utr, nowIso, attempt.id);
             const newOutstanding = Math.max(0, caseRow.outstanding_amount - attempt.amount);
-            const settlesFull = newOutstanding <= 0 || attempt.amount >= caseRow.emi_amount;
+            const newOverdue = Math.max(0, caseRow.overdue_amount - attempt.amount);
+            const settlesFull = newOutstanding <= 0;
             if (settlesFull && caseRow.status !== 'PAID') {
                 assertCaseTransition(caseRow.status, 'PAID', {
                     source: 'VERIFIED_WEBHOOK',
                     hmacVerified: true,
                 });
             }
-            const nextStatus = settlesFull ? 'PAID' : 'OVERDUE';
+            else if (!settlesFull && caseRow.status === 'PAYMENT_PENDING') {
+                assertCaseTransition('PAYMENT_PENDING', 'OVERDUE', {
+                    source: 'VERIFIED_WEBHOOK',
+                    hmacVerified: true,
+                });
+            }
+            const nextStatus = settlesFull ? 'PAID' : caseRow.status === 'PAYMENT_PENDING' ? 'OVERDUE' : caseRow.status;
             const finalOutstanding = settlesFull ? 0 : newOutstanding;
+            const finalOverdue = settlesFull ? 0 : newOverdue;
+            const paidEmis = caseRow.emi_amount > 0 ? Math.floor(attempt.amount / caseRow.emi_amount) : 0;
+            const nextMissed = finalOverdue <= 0 ? 0 : Math.max(0, caseRow.missed_emi_count - paidEmis);
             db.prepare(`UPDATE cases
-         SET status = ?, outstanding_amount = ?, closed_at = ?, updated_at = ?
-         WHERE id = ?`).run(nextStatus, finalOutstanding, nextStatus === 'PAID' ? nowIso : null, nowIso, caseRow.id);
+         SET status = ?, outstanding_amount = ?, overdue_amount = ?, missed_emi_count = ?, closed_at = ?, updated_at = ?
+         WHERE id = ?`).run(nextStatus, finalOutstanding, finalOverdue, nextMissed, nextStatus === 'PAID' ? nowIso : null, nowIso, caseRow.id);
             // Resolve ACTIVE promises using configured grace days + promised_amount check
             const escCfg = getConfigValue(db, 'escalation_config');
             const graceDays = Math.max(0, Number(escCfg.promiseGraceDays ?? 2));
@@ -290,18 +300,27 @@ router.post('/webhooks/payment', (req, res) => {
     res.status(result.statusCode).json(result.body);
 });
 // List recent payment attempts & webhook events for Webhook Simulator UI
-router.get('/payments/recent', authenticate, requireRole('L2_MANAGER', 'L1_MANAGER', 'EXECUTIVE'), (_req, res) => {
+router.get('/payments/recent', authenticate, requireRole('L2_MANAGER', 'L1_MANAGER', 'EXECUTIVE'), (req, res) => {
     const db = getDb();
+    const scope = buildCaseScopeSql(req.user, 'c');
     const attempts = db
         .prepare(`SELECT pa.*, c.borrower_name, c.status as case_status
          FROM payment_attempts pa
          JOIN cases c ON c.id = pa.case_id
+         WHERE (${scope.sql})
          ORDER BY pa.updated_at DESC
          LIMIT 25`)
-        .all();
-    const webhooks = db
-        .prepare('SELECT id, event_id, event_type, verified, processed_at, payload_json FROM webhook_events ORDER BY processed_at DESC LIMIT 20')
-        .all();
+        .all(...scope.params);
+    const webhooks = req.user.role === 'EXECUTIVE'
+        ? db
+            .prepare('SELECT id, event_id, event_type, verified, processed_at, payload_json FROM webhook_events ORDER BY processed_at DESC LIMIT 20')
+            .all()
+        : db
+            .prepare(`SELECT w.id, w.event_id, w.event_type, w.verified, w.processed_at, w.payload_json
+               FROM webhook_events w
+               WHERE json_extract(w.payload_json, '$.case_id') IN (SELECT c.id FROM cases c WHERE ${scope.sql})
+               ORDER BY w.processed_at DESC LIMIT 20`)
+            .all(...scope.params);
     res.json({ attempts, webhooks });
 });
 // Dev/Demo Webhook Simulator endpoint

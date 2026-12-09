@@ -28,6 +28,7 @@ import { NudgesPaymentsPage } from './pages/manager/NudgesPaymentsPage';
 import { ScalePage } from './pages/manager/ScalePage';
 import { SentimentMapPage } from './pages/manager/SentimentMapPage';
 import { SettingsPage } from './pages/manager/SettingsPage';
+import { DemoCheckPage } from './pages/manager/DemoCheckPage';
 
 function AppRoutes() {
   const { user, loading, warmingUp } = useAuth();
@@ -288,6 +289,18 @@ function AppRoutes() {
             user && (user.role === 'L1_MANAGER' || user.role === 'EXECUTIVE') ? (
               <DesktopShell onOpenDemoDrawer={() => setDemoOpen(true)} onStartTour={startTour}>
                 <SettingsPage />
+              </DesktopShell>
+            ) : (
+              <Navigate to={user ? (user.role === 'AGENT' ? '/agent' : '/dashboard') : '/login'} replace />
+            )
+          }
+        />
+        <Route
+          path="/demo-check"
+          element={
+            user && user.role === 'EXECUTIVE' ? (
+              <DesktopShell onOpenDemoDrawer={() => setDemoOpen(true)} onStartTour={startTour}>
+                <DemoCheckPage />
               </DesktopShell>
             ) : (
               <Navigate to={user ? (user.role === 'AGENT' ? '/agent' : '/dashboard') : '/login'} replace />

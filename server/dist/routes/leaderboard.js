@@ -35,15 +35,10 @@ router.get('/', authenticate, (req, res) => {
         }
     }
     else if (user.role === 'AGENT') {
-        if (user.managerId && user.state) {
-            whereAgent += ' AND (u.manager_id = ? OR u.state = ?)';
-            params.push(user.managerId, user.state);
-            scopeDescription = `Your team + ${user.state} peers`;
-        }
-        else if (user.state) {
-            whereAgent += ' AND u.state = ?';
-            params.push(user.state);
-            scopeDescription = `Your ${user.state} peers`;
+        if (user.managerId) {
+            whereAgent += ' AND u.manager_id = ?';
+            params.push(user.managerId);
+            scopeDescription = `Your branch team (${user.city || user.state || 'assigned'})`;
         }
         else {
             whereAgent += ' AND u.id = ?';
@@ -57,13 +52,14 @@ router.get('/', authenticate, (req, res) => {
         u.name,
         u.city,
         u.state,
-        COUNT(c.id) as totalCases,
-        SUM(CASE WHEN c.status = 'PAID' THEN 1 ELSE 0 END) as paidCases,
-        COALESCE(SUM(CASE WHEN c.status = 'PAID' THEN c.original_outstanding ELSE (c.original_outstanding - c.outstanding_amount) END), 0) as recoveredInr,
-        COALESCE(SUM(CASE WHEN c.status = 'PAID' AND c.closed_at >= ? THEN c.original_outstanding ELSE 0 END), 0) as weeklyRecoveredInr,
-        COALESCE(SUM(c.original_outstanding), 0) as totalOriginalInr
+        COUNT(DISTINCT c.id) as totalCases,
+        COUNT(DISTINCT CASE WHEN c.status = 'PAID' THEN c.id END) as paidCases,
+        COALESCE(SUM(CASE WHEN pa.status = 'CAPTURED' THEN pa.amount ELSE 0 END), 0) as recoveredInr,
+        COALESCE(SUM(CASE WHEN pa.status = 'CAPTURED' AND pa.updated_at >= ? THEN pa.amount ELSE 0 END), 0) as weeklyRecoveredInr,
+        COALESCE((SELECT SUM(c2.original_outstanding) FROM cases c2 WHERE c2.assigned_agent_id = u.id), 0) as totalOriginalInr
        FROM users u
        LEFT JOIN cases c ON c.assigned_agent_id = u.id
+       LEFT JOIN payment_attempts pa ON pa.case_id = c.id AND pa.status = 'CAPTURED'
        WHERE ${whereAgent}
        GROUP BY u.id`)
         .all(sevenDaysAgoIso, ...params);
@@ -86,13 +82,15 @@ router.get('/', authenticate, (req, res) => {
         const promiseKeptRate = resolvedPtps >= 5 ? Number(((kept / resolvedPtps) * 100).toFixed(1)) : null;
         const complianceScore = comp.total > 0 ? Number((((comp.allowed || 0) / comp.total) * 100).toFixed(1)) : 100;
         // Composite index (0..100) weighted ethically; if PTP sample < 5, redistribute 35% PTP weight cleanly
-        const compositeScore = promiseKeptRate !== null
-            ? Number((recoveryRate * 0.5 + promiseKeptRate * 0.35 + complianceScore * 0.15).toFixed(1))
-            : Number((recoveryRate * 0.65 + complianceScore * 0.35).toFixed(1));
+        const rawComposite = promiseKeptRate !== null
+            ? recoveryRate * 0.5 + promiseKeptRate * 0.35 + complianceScore * 0.15
+            : recoveryRate * 0.65 + complianceScore * 0.35;
+        const compositeScore = Number(Math.min(100, Math.max(0, rawComposite)).toFixed(1));
         const streakDays = (comp.blocked || 0) === 0
             ? Math.min(30, r.paidCases + 2)
             : Math.max(0, r.paidCases - (comp.blocked || 0));
         const weeklyTargetInr = Math.max(35000, Math.round(r.totalOriginalInr * 0.06));
+        const targetAttainmentPct = weeklyTargetInr > 0 ? Number(((r.weeklyRecoveredInr / weeklyTargetInr) * 100).toFixed(1)) : 0;
         return {
             agentId: r.agentId,
             name: r.name,
@@ -112,6 +110,8 @@ router.get('/', authenticate, (req, res) => {
             compositeScore,
             streakDays,
             weeklyTargetInr,
+            targetAttainmentPct,
+            lowSample: r.totalCases < 10,
         };
     });
     leaderboard.sort((a, b) => b.compositeScore - a.compositeScore || b.recoveredInr - a.recoveredInr);

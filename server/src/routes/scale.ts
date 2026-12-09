@@ -3,7 +3,7 @@ import path from 'path';
 import { Router } from 'express';
 import { fileURLToPath } from 'url';
 import { getDb } from '../db/connection.js';
-import { authenticate, requireRole, type AuthedRequest } from '../middleware/auth.js';
+import { authenticate, buildCaseScopeSql, requireRole, type AuthedRequest } from '../middleware/auth.js';
 
 const router = Router();
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -14,6 +14,8 @@ router.get(
   requireRole('L1_MANAGER', 'EXECUTIVE'),
   (_req: AuthedRequest, res) => {
     const db = getDb();
+    const user = _req.user!;
+    const scope = buildCaseScopeSql(user, 'c');
 
     // Real Hierarchy Rollup: Tenant -> Portfolio -> Region -> Branch (City)
     const branches = db
@@ -25,13 +27,14 @@ router.get(
           SUM(CASE WHEN c.status = 'PAID' THEN 1 ELSE 0 END) as paidCount,
           SUM(c.overdue_amount) as overdueInr,
           SUM(c.outstanding_amount) as outstandingInr,
-          SUM(CASE WHEN c.status = 'PAID' THEN c.original_outstanding ELSE 0 END) as recoveredInr,
+          COALESCE((SELECT SUM(pa.amount) FROM payment_attempts pa JOIN cases c2 ON c2.id = pa.case_id WHERE pa.status = 'CAPTURED' AND c2.state = c.state AND c2.city = c.city), 0) as recoveredInr,
           COUNT(DISTINCT c.assigned_agent_id) as agentsCount
          FROM cases c
+         WHERE (${scope.sql})
          GROUP BY c.state, c.city
          ORDER BY c.state, casesCount DESC`
       )
-      .all() as Array<{
+      .all(...scope.params) as Array<{
       region: string;
       branch: string;
       casesCount: number;
@@ -49,11 +52,12 @@ router.get(
           COUNT(*) as casesCount,
           SUM(CASE WHEN c.status = 'PAID' THEN 1 ELSE 0 END) as paidCount,
           SUM(c.outstanding_amount) as outstandingInr,
-          SUM(CASE WHEN c.status = 'PAID' THEN c.original_outstanding ELSE 0 END) as recoveredInr
+          COALESCE((SELECT SUM(pa.amount) FROM payment_attempts pa JOIN cases c2 ON c2.id = pa.case_id WHERE pa.status = 'CAPTURED' AND c2.loan_type = c.loan_type AND (${buildCaseScopeSql(user, 'c2').sql})), 0) as recoveredInr
          FROM cases c
+         WHERE (${scope.sql})
          GROUP BY c.loan_type`
       )
-      .all();
+      .all(...scope.params, ...scope.params);
 
     const regionsMap = new Map<
       string,
@@ -101,9 +105,22 @@ router.get(
       }
     }
 
+    const scopeLabel =
+      user.role === 'EXECUTIVE'
+        ? 'All Regions (5 States)'
+        : `Scoped Read-Only: ${user.regionStates.join(' + ') || user.state || 'Assigned Region'}`;
+
     res.json({
+      scope: {
+        role: user.role,
+        readOnly: user.role !== 'EXECUTIVE',
+        label: scopeLabel,
+      },
       tenant: {
-        name: 'RecoverIQ Partner NBFC (Pilot Tenant)',
+        name:
+          user.role === 'EXECUTIVE'
+            ? 'RecoverIQ Partner NBFC (Pilot Tenant)'
+            : `RecoverIQ Partner NBFC (${user.regionStates.join(' + ') || user.state})`,
         totalCases: branches.reduce((s, b) => s + b.casesCount, 0),
         totalRegions: regionsMap.size,
         totalBranches: branches.length,

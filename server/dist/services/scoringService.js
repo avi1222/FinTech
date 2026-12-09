@@ -8,9 +8,9 @@ export function computeDpdBucket(dpd) {
     return '90+';
 }
 export function computeOverdueAmount(emiAmount, missedEmiCount, outstandingAmount) {
-    if (outstandingAmount <= 0)
+    if (outstandingAmount <= 0 || missedEmiCount <= 0)
         return 0;
-    return Math.min(outstandingAmount, Math.round(emiAmount * Math.max(1, missedEmiCount)));
+    return Math.min(outstandingAmount, Math.round(emiAmount * missedEmiCount));
 }
 export function evaluateDefaultRule(missedEmiCount, dpd, rule) {
     const missedMatch = missedEmiCount >= rule.minMissedEmis;
@@ -250,7 +250,7 @@ export function computeNextBestAction(params) {
     }
     if (params.status === 'DISPUTED') {
         return {
-            action: 'Hold outreach — L2 Dispute SLA review',
+            action: 'Hold outreach — route to L2 dispute owner',
             actionCode: 'DISPUTE_HOLD_REVIEW',
             timing: 'Within 48h SLA',
             confidence: 0.96,
@@ -263,7 +263,7 @@ export function computeNextBestAction(params) {
     }
     if (params.status === 'PAYMENT_PENDING') {
         return {
-            action: 'Await signed gateway webhook',
+            action: 'Wait for gateway webhook confirmation',
             actionCode: 'AWAIT_WEBHOOK',
             timing: 'Pending confirmation',
             confidence: 0.94,
@@ -276,21 +276,21 @@ export function computeNextBestAction(params) {
     }
     if (params.hardshipFlag || params.status === 'RESTRUCTURE' || params.channel === 'ASSISTED_RESTRUCTURE') {
         return {
-            action: 'Care call + 2-part restructure offer',
+            action: 'Care call + restructuring offer (needs manager approval)',
             actionCode: 'CARE_RESTRUCTURE_OFFER',
             timing: '10:00–13:00 IST (soft touch)',
             confidence: 0.84,
             policyStatus: 'SOFT_TOUCH',
             reasons: [
                 'Hardship flagged — excluded from field chase queue',
-                `Overdue now ₹${Math.round(params.overdueAmount).toLocaleString('en-IN')} eligible for step-up plan`,
+                `Overdue now ₹${Math.round(params.overdueAmount).toLocaleString('en-IN')} eligible for step-up plan (requires L2/L1 approval)`,
                 'Firm/escalation templates blocked by HARDSHIP_SOFT_TOUCH',
             ],
         };
     }
     if (params.status === 'PROMISED') {
         return {
-            action: 'Gentle WhatsApp reminder before due date',
+            action: 'Reminder call + localized WhatsApp link',
             actionCode: 'PTP_SOFT_REMINDER',
             timing: '09:30–11:30 IST on due date',
             confidence: 0.86,
@@ -304,7 +304,7 @@ export function computeNextBestAction(params) {
     }
     if (params.channel === 'FIELD' && params.noContactCount >= 2) {
         return {
-            action: 'Verified GPS field visit (address check)',
+            action: 'Address verification visit (GPS check-in)',
             actionCode: 'FIELD_VISIT_VERIFY',
             timing: '10:00–17:00 IST (local cluster)',
             confidence: 0.82,
@@ -319,7 +319,7 @@ export function computeNextBestAction(params) {
     if (params.channel === 'FIELD') {
         return {
             action: params.brokenPtpCount > 0
-                ? 'Senior agent call + scheduled field follow-up'
+                ? 'Field visit (broken promise escalation)'
                 : 'Pre-visit call + UPI link or spot collection',
             actionCode: params.brokenPtpCount > 0 ? 'ESCALATED_FIELD_FOLLOWUP' : 'FIELD_CALL_FIRST',
             timing: '10:00–16:00 IST',

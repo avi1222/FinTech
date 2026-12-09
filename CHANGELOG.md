@@ -1,6 +1,29 @@
 # Changelog & Architectural Decisions
 
-All notable engineering fixes, feature additions, and architectural decisions recorded autonomously during Phases 1–5.
+All notable engineering fixes, feature additions, and architectural decisions recorded autonomously during Phases 1–6.
+
+---
+
+## Final Demo Hardening (Phases 1–6)
+- **Phase 1 — Strict Role Scoping & Public Reset Lock:**
+  - Scoped `GET /api/scale/overview` (`buildCaseScopeSql`), `GET /api/audit` & `GET /api/audit/export.csv` (`buildAuditScopeSql`), `GET /api/sentiment/overview` (filtered `CITIES` to user's region/cluster), `GET /api/payments/recent`, `POST /api/allocation/reassign` (target agent scope validation), and `GET /api/leaderboard` (branch-team isolation for `AGENT`).
+  - Fixed `DesktopShell.tsx` sidebar footer to render exact role scope (e.g., `L1 Manager, Maharashtra + Gujarat + Delhi NCR`).
+  - Locked `POST /api/public/reset-demo` behind `authenticate`, `requireRole('EXECUTIVE')`, and `authRateLimiter`, and hid the Landing Page Reset button from non-Executive visitors (with confirmation dialog for Executive).
+- **Phase 2 — Model Review Credibility (Time-Split Backtest, Coordinate Search & Model Card):**
+  - Replaced hardcoded weight steps in `server/src/services/learningService.ts` with a 70% train / 30% out-of-time held-out backtest (`evaluateSplit`, `fitWeightsCoordinateSearch` with L2 regularization).
+  - Computes ROC AUC, Precision@Top-10%, Precision@Top-100, Overdue Captured in Top Decile, and Brier Score before vs after; gates proposals with `NO_CHANGE_RECOMMENDED` when held-out metrics do not improve.
+  - Added `Model Card & Governance` (`computeModelCard`) with 9 features, explainability method, data window, limitations, and a configurable-threshold Fairness Parity Check across State and Language groups.
+  - Updated `hardshipWeight` explanation to state empirically why the weight moved or stayed unchanged, and audit-logged approvals/rejections with actor name and backtest metrics.
+- **Phase 3 — Payment Reconciliation, NBA Rules, Templates, Audit & Projection:**
+  - Reconciled `recoveredInr` and `weeklyRecoveredInr` across `dashboard.ts`, `leaderboard.ts`, `scale.ts`, and `public.ts` to sum confirmed `CAPTURED` rows in `payment_attempts`.
+  - Fixed `processVerifiedWebhook` in `payments.ts` and `computeOverdueAmount` in `scoringService.ts` so paying `overdue_amount` reduces `overdue_amount` to `0` and credits `outstanding_amount` without wiping out remaining principal to `PAID`.
+  - Added Leaderboard target attainment %, `Low sample (n<10)` flag, and formula tooltip; added Sentiment `Insufficient data (n<10)` and `Low sample (n<30)` warnings; removed English `(Overdue now)` leakage from non-English nudge templates; added `Show logins` toggle (default hiding `USER_LOGIN`) on Audit Trail; added 60% field-deflection sensitivity slider on the Control Tower Projection card; expanded NBA rules and expandable full-text tooltips in Cases table.
+- **Phase 4 & 5 — Deterministic Hero Case, `/demo-check` & Render Readiness:**
+  - Positioned `case-0001` (`Rajesh Deshmukh`, Nashik, Marathi job-loss note, `OVERDUE`, `hardship_flag=1`) as the coherent Hero Case across seed, Judge Tour, and `DEMO_SCRIPT.md`.
+  - Added Executive-only `GET /api/demo/self-check` (`selfCheckService.ts`) and `/demo-check` (`DemoCheckPage.tsx`) running 12 critical checks with per-check timings (also logged on dev startup).
+  - Verified zero `127.0.0.1` / `localhost` leaks in production paths and client bundle.
+- **Phase 6 — Automated Tests & Documentation:**
+  - Added `roleScoping.test.ts`, `backtest.test.ts`, and `reconciliation.test.ts` (13 test files, 37 unit/API tests passing) plus Playwright 4-role 1440px/390px verification (`e2e/demo.spec.ts` and `e2e/full-audit-screenshots.spec.ts`).
 
 ---
 

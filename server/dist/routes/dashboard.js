@@ -46,8 +46,8 @@ router.get('/dashboard/overview', authenticate, (req, res) => {
         SUM(c.original_outstanding) as totalOriginalInr,
         SUM(c.outstanding_amount) as totalOutstandingInr,
         SUM(c.overdue_amount) as totalOverdueInr,
-        SUM(CASE WHEN c.status = 'PAID' THEN c.original_outstanding ELSE (c.original_outstanding - c.outstanding_amount) END) as recoveredInr,
-        SUM(CASE WHEN c.status = 'PAID' AND c.closed_at >= ? THEN c.original_outstanding ELSE 0 END) as weeklyRecoveredInr,
+        COALESCE((SELECT SUM(pa.amount) FROM payment_attempts pa JOIN cases c2 ON c2.id = pa.case_id WHERE pa.status = 'CAPTURED' AND (${buildCaseScopeSql(user, 'c2').sql})), 0) as recoveredInr,
+        COALESCE((SELECT SUM(pa.amount) FROM payment_attempts pa JOIN cases c2 ON c2.id = pa.case_id WHERE pa.status = 'CAPTURED' AND pa.updated_at >= ? AND (${buildCaseScopeSql(user, 'c2').sql})), 0) as weeklyRecoveredInr,
         SUM(CASE WHEN c.status = 'DISPUTED' THEN 1 ELSE 0 END) as disputedCount,
         SUM(CASE WHEN c.status = 'ESCALATED' THEN 1 ELSE 0 END) as escalatedCount,
         SUM(CASE WHEN c.hardship_flag = 1 THEN 1 ELSE 0 END) as hardshipCount,
@@ -57,7 +57,7 @@ router.get('/dashboard/overview', authenticate, (req, res) => {
         COUNT(DISTINCT c.assigned_agent_id) as scopedAgentsCount
        FROM cases c
        WHERE (${scope.sql})`)
-        .get(sevenDaysAgoIso, ...scope.params);
+        .get(...scope.params, sevenDaysAgoIso, ...scope.params, ...scope.params);
     const collectionRate = kpi.totalOriginalInr > 0
         ? Number(((kpi.recoveredInr / kpi.totalOriginalInr) * 100).toFixed(1))
         : 0;
@@ -115,13 +115,14 @@ router.get('/dashboard/overview', authenticate, (req, res) => {
         .get(...scope.params);
     const recoveredByTrack = db
         .prepare(`SELECT
-        SUM(CASE WHEN c.status = 'PAID' AND c.channel = 'DIGITAL' THEN c.original_outstanding ELSE 0 END) as digitalRecInr,
+        COALESCE(SUM(CASE WHEN c.channel = 'DIGITAL' THEN pa.amount ELSE 0 END), 0) as digitalRecInr,
         SUM(CASE WHEN c.status = 'PAID' AND c.channel = 'DIGITAL' THEN 1 ELSE 0 END) as digitalPaidCnt,
-        SUM(CASE WHEN c.status = 'PAID' AND c.channel = 'FIELD' THEN c.original_outstanding ELSE 0 END) as fieldRecInr,
+        COALESCE(SUM(CASE WHEN c.channel = 'FIELD' THEN pa.amount ELSE 0 END), 0) as fieldRecInr,
         SUM(CASE WHEN c.status = 'PAID' AND c.channel = 'FIELD' THEN 1 ELSE 0 END) as fieldPaidCnt,
-        SUM(CASE WHEN c.status = 'PAID' AND c.channel = 'ASSISTED_RESTRUCTURE' THEN c.original_outstanding ELSE 0 END) as assistedRecInr,
+        COALESCE(SUM(CASE WHEN c.channel = 'ASSISTED_RESTRUCTURE' THEN pa.amount ELSE 0 END), 0) as assistedRecInr,
         SUM(CASE WHEN c.status = 'PAID' AND c.channel = 'ASSISTED_RESTRUCTURE' THEN 1 ELSE 0 END) as assistedPaidCnt
        FROM cases c
+       LEFT JOIN payment_attempts pa ON pa.case_id = c.id AND pa.status = 'CAPTURED'
        WHERE (${scope.sql})`)
         .get(...scope.params);
     const messagingCostInr = (nudgeCounts.smsCount || 0) * econ.smsCostInr +

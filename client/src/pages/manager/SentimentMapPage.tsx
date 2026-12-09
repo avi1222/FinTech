@@ -159,12 +159,18 @@ export function SentimentMapPage() {
                 className="p-2 rounded-xl border border-slate-200 dark:border-[#223247] text-left hover:border-[#0D7A5F]"
               >
                 <div className="flex items-center justify-between gap-1">
-                  <span className="font-bold truncate">{c.city}</span>
-                  <LabelPill label={c.label || 'Neutral'} />
+                  <span className="font-bold truncate" title={c.city}>{c.city}</span>
+                  {c.sampleSize < 10 ? (
+                    <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-semibold">
+                      Insufficient data
+                    </span>
+                  ) : (
+                    <LabelPill label={c.label || 'Neutral'} />
+                  )}
                 </div>
                 <div className="text-slate-500 mt-1 tabular-nums">
-                  Score {c.avgSentiment} · n={c.sampleSize}
-                  {c.smallSampleWarning && ' ⚠'}
+                  {c.sampleSize < 10 ? `n=${c.sampleSize} (<10)` : `Score ${c.avgSentiment} · n=${c.sampleSize}`}
+                  {c.sampleSize >= 10 && c.sampleSize < 30 && ' · Low sample (n<30)'}
                 </div>
               </button>
             ))}

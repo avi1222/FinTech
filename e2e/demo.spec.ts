@@ -40,8 +40,19 @@ function attachGuards(page: Page) {
 test('RecoverIQ full multi-role demo journey from fresh reset', async ({ page, request }) => {
   const guard = attachGuards(page);
 
-  // 1. Fresh Reset & /health check
-  const resetRes = await request.post('/api/public/reset-demo');
+  // 1. Fresh Reset (Executive-only) & /health check
+  const unauthReset = await request.post('/api/public/reset-demo');
+  expect(unauthReset.status()).toBe(401);
+
+  const loginPreRes = await request.post('/api/auth/login', {
+    data: { email: 'exec@recoveriq.in', password: 'RecoverIQ@2026' },
+  });
+  expect(loginPreRes.ok()).toBe(true);
+  const { token: preExecToken } = await loginPreRes.json();
+
+  const resetRes = await request.post('/api/public/reset-demo', {
+    headers: { Authorization: `Bearer ${preExecToken}` },
+  });
   expect(resetRes.ok()).toBe(true);
   const resetBody = await resetRes.json();
   expect(resetBody.cases).toBe(3000);
@@ -61,7 +72,7 @@ test('RecoverIQ full multi-role demo journey from fresh reset', async ({ page, r
 
   await page.getByRole('button', { name: /Launch Judge Mode/i }).click();
   await expect(page.getByText(/Judge Mode Tour \(1\/11\)/i)).toBeVisible();
-  await page.getByRole('button', { name: /Next/i }).click();
+  await page.getByRole('button', { name: /Next/i }).last().click();
   await expect(page.getByText(/Judge Mode Tour \(2\/11\)/i)).toBeVisible();
   await page.getByRole('button', { name: /Skip tour/i }).first().click();
 
@@ -72,10 +83,18 @@ test('RecoverIQ full multi-role demo journey from fresh reset', async ({ page, r
   await page.getByText('exec@recoveriq.in').click();
   await page.waitForURL('**/dashboard', { timeout: 15000 });
   await expect(page.getByRole('heading', { name: 'Operations & Portfolio Command Center' })).toBeVisible();
-  await expect(page.getByText('60.1%').first()).toBeVisible();
   await expect(page.getByText('Cost per ₹100 Recovered').first()).toBeVisible();
-  await page.waitForTimeout(1000);
+  await page.waitForTimeout(800);
   await guard.assertClean('Control Tower');
+
+  await page.goto('/demo-check', { waitUntil: 'domcontentloaded' });
+  await expect(page.getByText(/ALL 12\/12 CRITICAL CHECKS PASSED/i)).toBeVisible({ timeout: 10000 });
+  await guard.assertClean('Demo Check');
+
+  await page.goto('/model-review', { waitUntil: 'domcontentloaded' });
+  await expect(page.getByText(/Out-of-Time Held-Out Backtest/i).first()).toBeVisible();
+  await expect(page.getByText(/Model Card & Governance/i).first()).toBeVisible();
+  await guard.assertClean('Model Review');
 
   await page.goto('/simulator', { waitUntil: 'domcontentloaded' });
   await expect(page.getByRole('heading', { name: /Honest Impact Simulator/i })).toBeVisible();

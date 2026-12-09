@@ -90,8 +90,11 @@ describe('API Authorization Boundaries, PII Masking & Webhook Idempotency', () =
     const casesRes = await fetch(`${baseUrl}/api/cases?limit=10`, {
       headers: { Authorization: `Bearer ${execToken}` },
     });
-    const casesJson = (await casesRes.json()) as { cases: Array<{ id: string; status: string; overdueAmount: number }> };
+    const casesJson = (await casesRes.json()) as {
+      cases: Array<{ id: string; status: string; overdueAmount: number; outstandingAmount: number }>;
+    };
     const targetCase = casesJson.cases.find((c) => c.status === 'OVERDUE') || casesJson.cases[0];
+    const settleAmount = targetCase.outstandingAmount || targetCase.overdueAmount || 5000;
 
     // Initiate gateway checkout order
     const initRes = await fetch(`${baseUrl}/api/cases/${targetCase.id}/payments/initiate`, {
@@ -101,7 +104,7 @@ describe('API Authorization Boundaries, PII Masking & Webhook Idempotency', () =
         'Content-Type': 'application/json',
         'X-Idempotency-Key': `init-${targetCase.id}`,
       },
-      body: JSON.stringify({ amount: targetCase.overdueAmount || 5000, channel: 'DIGITAL_UPI' }),
+      body: JSON.stringify({ amount: settleAmount, channel: 'DIGITAL_UPI' }),
     });
     expect(initRes.status).toBe(201);
     const initData = (await initRes.json()) as { attempt: { gateway_order_id: string } };
@@ -120,7 +123,7 @@ describe('API Authorization Boundaries, PII Masking & Webhook Idempotency', () =
       order_id: orderId,
       payment_id: 'pay_test_001',
       case_id: targetCase.id,
-      amount: targetCase.overdueAmount || 5000,
+      amount: settleAmount,
     });
 
     // Reject forged signature

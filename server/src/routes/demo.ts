@@ -10,6 +10,7 @@ import {
   setClockState,
 } from '../services/clockService.js';
 import { runPromiseAndSlaSweep } from '../services/ptpService.js';
+import { runDemoSelfCheck } from '../services/selfCheckService.js';
 
 const router = Router();
 
@@ -144,6 +145,16 @@ router.post(
       restoredSeqNo: backup.seq_no,
       message: `Restored original payload for audit row #${backup.seq_no}; SHA-256 hash chain intact.`,
     });
+  }
+);
+
+router.get(
+  '/self-check',
+  authenticate,
+  requireRole('EXECUTIVE'),
+  (_req, res) => {
+    const db = getDb();
+    res.json(runDemoSelfCheck(db));
   }
 );
 

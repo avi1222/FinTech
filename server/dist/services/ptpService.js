@@ -14,15 +14,17 @@ import { broadcastEvent } from './sseService.js';
  */
 export function runPromiseAndSlaSweep(db, actorId = 'scheduler') {
     const escCfg = getConfigValue(db, 'escalation_config');
+    const graceDays = Math.max(0, Number(escCfg.promiseGraceDays ?? 2));
     const simNow = getSimulatedNow(db);
     const simDateStr = getSimulatedDateStr(db);
+    const cutoffDate = new Date(simNow.getTime() - graceDays * 86400_000).toISOString().slice(0, 10);
     const simIso = simNow.toISOString();
     const overduePromises = db
         .prepare(`SELECT p.*, c.borrower_name, c.broken_ptp_count, c.assigned_agent_id, c.status as case_status
        FROM promises p
        JOIN cases c ON c.id = p.case_id
        WHERE p.status = 'ACTIVE' AND p.promised_date < ?`)
-        .all(simDateStr);
+        .all(cutoffDate);
     let brokenPromisesMarked = 0;
     let casesEscalated = 0;
     const details = [];

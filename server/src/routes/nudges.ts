@@ -3,7 +3,6 @@ import { v4 as uuidv4 } from 'uuid';
 import { z } from 'zod';
 import { messagingAdapter, type NudgeChannel, type TemplateCode } from '../adapters/messaging.js';
 import { paymentGateway } from '../adapters/paymentGateway.js';
-import { config } from '../config.js';
 import { getDb } from '../db/connection.js';
 import {
   assertCaseInScope,
@@ -13,6 +12,8 @@ import {
 } from '../middleware/auth.js';
 import { logAudit } from '../services/auditService.js';
 import { checkAndLogCompliance } from '../services/complianceEngine.js';
+import { createShortLink, resolvePublicBaseUrl } from '../services/linkService.js';
+import { computeOverdueAmount } from '../services/scoringService.js';
 import { broadcastEvent } from '../services/sseService.js';
 import type { CaseRow, LanguageCode } from '../types/index.js';
 
@@ -28,16 +29,6 @@ const nudgeSchema = z.object({
   simulatedHour: z.coerce.number().int().min(0).max(23).optional(),
 });
 
-function getPaymentBaseUrl(req: AuthedRequest): string {
-  if (process.env.PUBLIC_URL) return process.env.PUBLIC_URL.replace(/\/$/, '');
-  const host = req.get('host');
-  if (config.nodeEnv === 'production' && host) {
-    const proto = req.get('x-forwarded-proto') || req.protocol || 'https';
-    return `${proto}://${host}`;
-  }
-  return config.clientOrigin;
-}
-
 router.post('/preview', authenticate, (req: AuthedRequest, res) => {
   const parsed = nudgeSchema.safeParse(req.body);
   if (!parsed.success) {
@@ -50,17 +41,23 @@ router.post('/preview', authenticate, (req: AuthedRequest, res) => {
 
   const caseRow = db.prepare('SELECT * FROM cases WHERE id = ?').get(parsed.data.caseId) as CaseRow;
   const lang = (parsed.data.language || caseRow.language || 'en') as LanguageCode;
+  const overdueNow =
+    caseRow.overdue_amount > 0
+      ? caseRow.overdue_amount
+      : computeOverdueAmount(caseRow.emi_amount, caseRow.missed_emi_count, caseRow.outstanding_amount);
   const order = paymentGateway.createOrder({
     caseId: caseRow.id,
-    amount: caseRow.emi_amount,
+    amount: overdueNow,
     borrowerName: caseRow.borrower_name,
     accountLast4: caseRow.account_last4,
   });
-  const paymentLink = `${getPaymentBaseUrl(req)}/pay/${order.token}`;
+  const baseUrl = resolvePublicBaseUrl(req);
+  const shortCode = createShortLink(db, { paymentToken: order.token, caseId: caseRow.id });
+  const paymentLink = `${baseUrl}/p/${shortCode}`;
   const rendered = messagingAdapter.renderTemplate({
     borrowerName: caseRow.borrower_name,
     accountLast4: caseRow.account_last4,
-    amountInr: caseRow.emi_amount,
+    amountInr: overdueNow,
     language: lang,
     templateCode: parsed.data.templateCode as TemplateCode,
     paymentLink,
@@ -71,6 +68,8 @@ router.post('/preview', authenticate, (req: AuthedRequest, res) => {
     language: lang,
     templateCode: parsed.data.templateCode,
     paymentLink,
+    shortCode,
+    overdueNow,
     subject: rendered.subject,
     messageBody: rendered.body,
   });
@@ -119,17 +118,22 @@ router.post('/send', authenticate, (req: AuthedRequest, res) => {
   }
 
   const lang = (parsed.data.language || caseRow.language || 'en') as LanguageCode;
+  const overdueNow =
+    caseRow.overdue_amount > 0
+      ? caseRow.overdue_amount
+      : computeOverdueAmount(caseRow.emi_amount, caseRow.missed_emi_count, caseRow.outstanding_amount);
   const order = paymentGateway.createOrder({
     caseId: caseRow.id,
-    amount: caseRow.emi_amount,
+    amount: overdueNow,
     borrowerName: caseRow.borrower_name,
     accountLast4: caseRow.account_last4,
   });
-  const paymentLink = `${getPaymentBaseUrl(req)}/pay/${order.token}`;
+  const shortCode = createShortLink(db, { paymentToken: order.token, caseId: caseRow.id });
+  const paymentLink = `${resolvePublicBaseUrl(req)}/p/${shortCode}`;
   const rendered = messagingAdapter.renderTemplate({
     borrowerName: caseRow.borrower_name,
     accountLast4: caseRow.account_last4,
-    amountInr: caseRow.emi_amount,
+    amountInr: overdueNow,
     language: lang,
     templateCode: templateCode as TemplateCode,
     paymentLink,
@@ -145,7 +149,7 @@ router.post('/send', authenticate, (req: AuthedRequest, res) => {
     uuidv4(),
     caseRow.id,
     req.user!.id,
-    caseRow.emi_amount,
+    overdueNow,
     order.orderId,
     order.token,
     `nudge-pay-${order.orderId}`,
@@ -214,6 +218,7 @@ router.post('/send', authenticate, (req: AuthedRequest, res) => {
       templateCode,
       messageBody: rendered.body,
       paymentLink,
+      shortCode,
       paymentToken: order.token,
       deliveryStatus: delivery.deliveryStatus,
       costInr: delivery.costInr,

@@ -52,6 +52,11 @@ router.get('/me', authenticate, (req: AuthedRequest, res) => {
   res.json({ user: req.user });
 });
 
+router.post('/refresh', authenticate, (req: AuthedRequest, res) => {
+  const token = signAuthToken(req.user!);
+  res.json({ token, user: req.user });
+});
+
 router.get('/demo-accounts', (_req, res) => {
   const db = getDb();
   const accounts = db

@@ -90,6 +90,17 @@ export interface ComplianceConfig {
 export interface EscalationConfig {
   brokenPtpThreshold: number;
   disputeSlaHours: number;
+  promiseGraceDays: number;
+}
+
+export interface EconomicsConfig {
+  agentMonthlyCostInr: number;
+  travelPerVisitInr: number;
+  callCostInr: number;
+  smsCostInr: number;
+  whatsappCostInr: number;
+  emailCostInr: number;
+  platformOverheadPerCaseInr: number;
 }
 
 export interface RetentionConfig {
@@ -132,6 +143,10 @@ export interface CaseRow {
   payment_history_json: string;
   risk_score: number;
   risk_reasons_json: string;
+  priority_score: number;
+  overdue_amount: number;
+  statistical_prob: number;
+  next_best_action_json: string;
   channel: ChannelType;
   channel_reason: string;
   hardship_flag: number;

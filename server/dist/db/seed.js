@@ -1,14 +1,15 @@
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 import { v4 as uuidv4 } from 'uuid';
+import { messagingAdapter } from '../adapters/messaging.js';
+import { paymentGateway } from '../adapters/paymentGateway.js';
 import { config } from '../config.js';
 import { computeEntryHash, GENESIS_HASH } from '../services/auditService.js';
 import { encryptField, hashAccountNo } from '../services/cryptoService.js';
-import { computeDpdBucket, computeRiskScore, decideChannel, evaluateDefaultRule, } from '../services/scoringService.js';
+import { computeDpdBucket, computeNextBestAction, computeOverdueAmount, computePriorityScore, computeRiskScore, decideChannel, evaluateDefaultRule, } from '../services/scoringService.js';
 import { closeDb, getDb } from './connection.js';
 import { DEFAULT_CONFIG, runMigrations } from './migrations.js';
 export const CITIES = [
-    // Maharashtra (2 L2 teams: Pune+Nashik+Nagpur, Mumbai+Thane)
     {
         city: 'Mumbai',
         state: 'Maharashtra',
@@ -18,6 +19,7 @@ export const CITIES = [
         language: 'mr',
         l2Group: 'l2-mh-mumbai',
         weight: 12,
+        baseMoodBias: 0.05,
     },
     {
         city: 'Pune',
@@ -28,6 +30,7 @@ export const CITIES = [
         language: 'mr',
         l2Group: 'l2-mh-pune',
         weight: 11,
+        baseMoodBias: 0.12,
     },
     {
         city: 'Nagpur',
@@ -38,6 +41,7 @@ export const CITIES = [
         language: 'mr',
         l2Group: 'l2-mh-pune',
         weight: 6,
+        baseMoodBias: -0.22,
     },
     {
         city: 'Nashik',
@@ -48,8 +52,8 @@ export const CITIES = [
         language: 'mr',
         l2Group: 'l2-mh-pune',
         weight: 5,
+        baseMoodBias: -0.15,
     },
-    // Karnataka (1 L2 team: Bengaluru + Mysuru)
     {
         city: 'Bengaluru',
         state: 'Karnataka',
@@ -59,6 +63,7 @@ export const CITIES = [
         language: 'kn',
         l2Group: 'l2-ka-blr',
         weight: 12,
+        baseMoodBias: 0.25,
     },
     {
         city: 'Mysuru',
@@ -69,8 +74,8 @@ export const CITIES = [
         language: 'kn',
         l2Group: 'l2-ka-blr',
         weight: 5,
+        baseMoodBias: 0.1,
     },
-    // Gujarat (1 L2 team: Ahmedabad + Surat)
     {
         city: 'Ahmedabad',
         state: 'Gujarat',
@@ -80,6 +85,7 @@ export const CITIES = [
         language: 'gu',
         l2Group: 'l2-gj-ahm',
         weight: 9,
+        baseMoodBias: -0.25,
     },
     {
         city: 'Surat',
@@ -90,8 +96,8 @@ export const CITIES = [
         language: 'gu',
         l2Group: 'l2-gj-ahm',
         weight: 8,
+        baseMoodBias: -0.35,
     },
-    // Delhi NCR (1 L2 team: New Delhi + Gurugram)
     {
         city: 'New Delhi',
         state: 'Delhi NCR',
@@ -101,6 +107,7 @@ export const CITIES = [
         language: 'hi',
         l2Group: 'l2-dl-ncr',
         weight: 10,
+        baseMoodBias: -0.05,
     },
     {
         city: 'Gurugram',
@@ -111,8 +118,8 @@ export const CITIES = [
         language: 'hi',
         l2Group: 'l2-dl-ncr',
         weight: 7,
+        baseMoodBias: 0.08,
     },
-    // Tamil Nadu (1 L2 team: Chennai + Coimbatore)
     {
         city: 'Chennai',
         state: 'Tamil Nadu',
@@ -122,6 +129,7 @@ export const CITIES = [
         language: 'ta',
         l2Group: 'l2-tn-chn',
         weight: 9,
+        baseMoodBias: 0.22,
     },
     {
         city: 'Coimbatore',
@@ -132,6 +140,7 @@ export const CITIES = [
         language: 'ta',
         l2Group: 'l2-tn-chn',
         weight: 6,
+        baseMoodBias: -0.08,
     },
 ];
 const FIRST_NAMES = [
@@ -151,7 +160,7 @@ const STREET_LOCALITIES = [
     'Patel Colony', 'Shastri Nagar', 'Civil Lines', 'Indira Enclave', 'Link Road',
 ];
 // Deterministic PRNG (Mulberry32) so seeded data is reproducible
-function createRng(seed = 202605) {
+function createRng(seed = 20260512) {
     let a = seed;
     return function next() {
         let t = (a += 0x6d2b79f5);
@@ -160,98 +169,62 @@ function createRng(seed = 202605) {
         return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
     };
 }
+// 48 distinct verbatim statements across 6 languages (native + Roman scripts, positive/neutral/negative)
 const SAMPLE_NOTES = [
-    {
-        lang: 'hi',
-        text: 'मेरी नौकरी चली गई है, अगले हफ्ते तक कुछ पैसे जमा कर दूंगा',
-        reason: 'JOB_LOSS',
-        sentiment: -0.65,
-        hardship: 1,
-    },
-    {
-        lang: 'hi',
-        text: 'अस्पताल में पिताजी का इलाज चल रहा है, थोड़ा समय दीजिए',
-        reason: 'MEDICAL',
-        sentiment: -0.7,
-        hardship: 1,
-    },
-    {
-        lang: 'hi',
-        text: 'दुकान में बिक्री कम है, शुक्रवार को किस्त भर दूंगा',
-        reason: 'BUSINESS_SLOWDOWN',
-        sentiment: -0.25,
-        hardship: 0,
-    },
-    {
-        lang: 'hi',
-        text: 'भूल गया था, आज शाम UPI से EMI भर रहा हूँ',
-        reason: 'FORGOT',
-        sentiment: 0.45,
-        hardship: 0,
-    },
-    {
-        lang: 'mr',
-        text: 'माझी नोकरी गेली आहे, पुढच्या आठवड्यात हप्ता भरतो',
-        reason: 'JOB_LOSS',
-        sentiment: -0.6,
-        hardship: 1,
-    },
-    {
-        lang: 'mr',
-        text: 'दवाखान्याचा खर्च आला आहे, कृपया थोडी मुदत द्या',
-        reason: 'MEDICAL',
-        sentiment: -0.65,
-        hardship: 1,
-    },
-    {
-        lang: 'mr',
-        text: 'उद्या सकाळी पेमेंट लिंकवरून पैसे पाठवतो',
-        reason: 'COOPERATIVE_COMMITMENT',
-        sentiment: 0.55,
-        hardship: 0,
-    },
-    {
-        lang: 'en',
-        text: 'Lost my factory shift last month, requesting 2 week restructure',
-        reason: 'JOB_LOSS',
-        sentiment: -0.6,
-        hardship: 1,
-    },
-    {
-        lang: 'en',
-        text: 'Extra late fee was charged wrongly, raising billing dispute',
-        reason: 'DISPUTE',
-        sentiment: -0.5,
-        hardship: 0,
-    },
-    {
-        lang: 'en',
-        text: 'Salary credited tomorrow, will clear overdue EMI via UPI',
-        reason: 'COOPERATIVE_COMMITMENT',
-        sentiment: 0.6,
-        hardship: 0,
-    },
-    {
-        lang: 'kn',
-        text: 'Vyapara kammi ide, next Friday EMI kattuthene',
-        reason: 'BUSINESS_SLOWDOWN',
-        sentiment: -0.2,
-        hardship: 0,
-    },
-    {
-        lang: 'gu',
-        text: 'Dhandha ma mandi che, aavta week ma EMI bhari dais',
-        reason: 'BUSINESS_SLOWDOWN',
-        sentiment: -0.25,
-        hardship: 0,
-    },
-    {
-        lang: 'ta',
-        text: 'Salary delayed by 4 days, will pay through link this week',
-        reason: 'COOPERATIVE_COMMITMENT',
-        sentiment: 0.35,
-        hardship: 0,
-    },
+    // English (8)
+    { lang: 'en', text: 'Salary credited on 5th, will pay the overdue amount via UPI tomorrow morning.', reason: 'COOPERATIVE_COMMITMENT', sentiment: 0.68, hardship: 0 },
+    { lang: 'en', text: 'I forgot the due date while travelling for site work; please share the payment link.', reason: 'FORGOT', sentiment: 0.42, hardship: 0 },
+    { lang: 'en', text: 'Received bonus payout today and clearing full installment tonight.', reason: 'COOPERATIVE_COMMITMENT', sentiment: 0.78, hardship: 0 },
+    { lang: 'en', text: 'Checking my bank statement and will confirm the payment date by evening.', reason: 'COOPERATIVE_COMMITMENT', sentiment: 0.08, hardship: 0 },
+    { lang: 'en', text: 'Invoice receivables from client are pending this week, need 4 days buffer.', reason: 'BUSINESS_SLOWDOWN', sentiment: -0.08, hardship: 0 },
+    { lang: 'en', text: 'Lost my warehouse shift last month; requesting a gentle two-part restructure.', reason: 'JOB_LOSS', sentiment: -0.64, hardship: 1 },
+    { lang: 'en', text: 'Father admitted to hospital for surgery, all savings went to medical bills.', reason: 'MEDICAL', sentiment: -0.74, hardship: 1 },
+    { lang: 'en', text: 'Extra late fee was added after I already paid via NEFT, raising a dispute.', reason: 'DISPUTE', sentiment: -0.56, hardship: 0 },
+    // Hindi Devanagari & Roman (10)
+    { lang: 'hi', text: 'भूल गया था, आज शाम UPI से बकाया किस्त जमा कर रहा हूँ।', reason: 'FORGOT', sentiment: 0.55, hardship: 0 },
+    { lang: 'hi', text: 'वेतन कल आ जाएगा, कृपया भुगतान लिंक भेज दीजिए।', reason: 'COOPERATIVE_COMMITMENT', sentiment: 0.62, hardship: 0 },
+    { lang: 'hi', text: 'Aaj shaam tak passbook check karke date confirm kar dunga.', reason: 'COOPERATIVE_COMMITMENT', sentiment: 0.1, hardship: 0 },
+    { lang: 'hi', text: 'दुकान में बिक्री थोड़ा धीमी है, शुक्रवार तक किस्त दे पाऊँगा।', reason: 'BUSINESS_SLOWDOWN', sentiment: -0.14, hardship: 0 },
+    { lang: 'hi', text: 'Dukaan mein grahak kam hain, agle hafte tak kuch raashi bhejunga.', reason: 'BUSINESS_SLOWDOWN', sentiment: -0.18, hardship: 0 },
+    { lang: 'hi', text: 'मेरी फैक्ट्री की नौकरी चली गई है, कृपया आसान किस्त का विकल्प दें।', reason: 'JOB_LOSS', sentiment: -0.66, hardship: 1 },
+    { lang: 'hi', text: 'अस्पताल में माताजी का इलाज चल रहा है, दो हफ्ते की मोहलत चाहिए।', reason: 'MEDICAL', sentiment: -0.72, hardship: 1 },
+    { lang: 'hi', text: 'Meri naukri chhoot gayi hai, ghar mein mushkil chal rahi hai.', reason: 'JOB_LOSS', sentiment: -0.62, hardship: 1 },
+    { lang: 'hi', text: 'मैंने पिछले हफ्ते ही पैसे भर दिए थे, फिर भी गलत चार्ज दिख रहा है।', reason: 'DISPUTE', sentiment: -0.54, hardship: 0 },
+    { lang: 'hi', text: 'Kal subah GPay se bhar dunga, link bhej dijiye.', reason: 'COOPERATIVE_COMMITMENT', sentiment: 0.58, hardship: 0 },
+    // Marathi Devanagari & Roman (8)
+    { lang: 'mr', text: 'उद्या सकाळी पेमेंट लिंकवरून थकीत हप्ता पाठवतो.', reason: 'COOPERATIVE_COMMITMENT', sentiment: 0.64, hardship: 0 },
+    { lang: 'mr', text: 'पगार जमा झाला आहे, आज रात्रीपर्यंत भरणा पूर्ण करतो.', reason: 'COOPERATIVE_COMMITMENT', sentiment: 0.72, hardship: 0 },
+    { lang: 'mr', text: 'Udya bank balance baghun nakki tarikh sangto.', reason: 'COOPERATIVE_COMMITMENT', sentiment: 0.05, hardship: 0 },
+    { lang: 'mr', text: 'हंगामामुळे दुकानदारी मंद आहे, चार दिवसांनी हप्ता भरणार आहे.', reason: 'BUSINESS_SLOWDOWN', sentiment: -0.12, hardship: 0 },
+    { lang: 'mr', text: 'माझी नोकरी गेली आहे, कृपया पुनर्रचना पर्याय सुचवा.', reason: 'JOB_LOSS', sentiment: -0.65, hardship: 1 },
+    { lang: 'mr', text: 'दवाखान्याचा मोठा खर्च आला आहे, कृपया थोडी मुदत द्या.', reason: 'MEDICAL', sentiment: -0.71, hardship: 1 },
+    { lang: 'mr', text: 'Majhi nokri sutli aahe, pudhcya mahinyat thode paise bharen.', reason: 'JOB_LOSS', sentiment: -0.58, hardship: 1 },
+    { lang: 'mr', text: 'दुप्पट व्याज लावले आहे, या बिलावर माझी तक्रार आहे.', reason: 'DISPUTE', sentiment: -0.52, hardship: 0 },
+    // Kannada Native & Roman (8)
+    { lang: 'kn', text: 'ನಾಳೆ ಬೆಳಿಗ್ಗೆ UPI ಮೂಲಕ ಬಾಕಿ ಕಂತು ಪಾವತಿಸುತ್ತೇನೆ, ಲಿಂಕ್ ಕಳುಹಿಸಿ.', reason: 'COOPERATIVE_COMMITMENT', sentiment: 0.65, hardship: 0 },
+    { lang: 'kn', text: 'Salary bandide, ivattu sanje PhonePe inda kattuthene.', reason: 'COOPERATIVE_COMMITMENT', sentiment: 0.7, hardship: 0 },
+    { lang: 'kn', text: 'ಮರೆತುಹೋಗಿತ್ತು, ಇಂದೇ ಹಣ ಜಮಾ ಮಾಡುತ್ತೇನೆ.', reason: 'FORGOT', sentiment: 0.48, hardship: 0 },
+    { lang: 'kn', text: 'Bank khate check maadi naale madhyana tilisuthene.', reason: 'COOPERATIVE_COMMITMENT', sentiment: 0.06, hardship: 0 },
+    { lang: 'kn', text: 'Vyapara svalpa kammi ide, ee varada konege kattuthene.', reason: 'BUSINESS_SLOWDOWN', sentiment: -0.12, hardship: 0 },
+    { lang: 'kn', text: 'ಕೆಲಸ ಹೋಗಿದೆ, ದಯವಿಟ್ಟು ಕಂತು ಕಡಿಮೆ ಮಾಡಲು ಸಹಾಯ ಮಾಡಿ.', reason: 'JOB_LOSS', sentiment: -0.63, hardship: 1 },
+    { lang: 'kn', text: 'ಆಸ್ಪತ್ರೆ ಖರ್ಚು ಹೆಚ್ಚಾಗಿದೆ, ಎರಡು ವಾರ ಸಮಯ ಕೊಡಿ.', reason: 'MEDICAL', sentiment: -0.69, hardship: 1 },
+    { lang: 'kn', text: 'Naanu munchene kattiddini, extra charge sari illa.', reason: 'DISPUTE', sentiment: -0.5, hardship: 0 },
+    // Gujarati Native & Roman (7)
+    { lang: 'gu', text: 'આવતીકાલે સવારે UPI લિંકથી બાકી હપ્તો ચૂકવી દઈશ.', reason: 'COOPERATIVE_COMMITMENT', sentiment: 0.6, hardship: 0 },
+    { lang: 'gu', text: 'Aaje sanje pagar aavi jase, pachhi tarat EMI bhari dais.', reason: 'COOPERATIVE_COMMITMENT', sentiment: 0.56, hardship: 0 },
+    { lang: 'gu', text: 'Hisab check karine kal bapore tarikh aapu chu.', reason: 'COOPERATIVE_COMMITMENT', sentiment: 0.04, hardship: 0 },
+    { lang: 'gu', text: 'ધંધામાં મંદી ચાલી રહી છે, આવતા અઠવાડિયે અડધો હપ્તો ભરીશ.', reason: 'BUSINESS_SLOWDOWN', sentiment: -0.18, hardship: 0 },
+    { lang: 'gu', text: 'Dhandha ma cash crunch che, thoda divas ni mudat aapo.', reason: 'BUSINESS_SLOWDOWN', sentiment: -0.32, hardship: 1 },
+    { lang: 'gu', text: 'હોસ્પિટલમાં સારવાર ચાલુ છે, હપ્તામાં રાહત આપવા વિનંતી.', reason: 'MEDICAL', sentiment: -0.74, hardship: 1 },
+    { lang: 'gu', text: 'નોકરી બંધ થઈ ગઈ છે, સરળ હપ્તા કરી આપો.', reason: 'JOB_LOSS', sentiment: -0.68, hardship: 1 },
+    // Tamil Native & Roman (7)
+    { lang: 'ta', text: 'நாளை காலை UPI இணைப்பு மூலம் தவணையை செலுத்திவிடுகிறேன்.', reason: 'COOPERATIVE_COMMITMENT', sentiment: 0.66, hardship: 0 },
+    { lang: 'ta', text: 'Salary credit aayiduchu, innaiku evening GPay panniduren.', reason: 'COOPERATIVE_COMMITMENT', sentiment: 0.72, hardship: 0 },
+    { lang: 'ta', text: 'Marandhuten, link anuppunga naan check panni solluren.', reason: 'FORGOT', sentiment: 0.12, hardship: 0 },
+    { lang: 'ta', text: 'கணக்கு பார்த்துவிட்டு வெள்ளிக்கிழமை தேதி சொல்கிறேன்.', reason: 'COOPERATIVE_COMMITMENT', sentiment: 0.02, hardship: 0 },
+    { lang: 'ta', text: 'வியாபாரம் மந்தமாக உள்ளது, அடுத்த வாரம் கட்டுகிறேன்.', reason: 'BUSINESS_SLOWDOWN', sentiment: -0.15, hardship: 0 },
+    { lang: 'ta', text: 'வேலை போய்விட்டது, தவணை மறுசீரமைப்பு உதவி வேண்டும்.', reason: 'JOB_LOSS', sentiment: -0.65, hardship: 1 },
+    { lang: 'ta', text: 'மருத்துவமனை செலவு அதிகம், தயவுசெய்து இரண்டு வாரம் அவகாசம் தாருங்கள்.', reason: 'MEDICAL', sentiment: -0.71, hardship: 1 },
 ];
 export function seedDatabase(db, options) {
     const existingCount = db.prepare('SELECT COUNT(*) as c FROM cases').get().c;
@@ -265,9 +238,10 @@ export function seedDatabase(db, options) {
     const passwordHash = bcrypt.hashSync('RecoverIQ@2026', 6);
     const now = new Date();
     const nowIso = now.toISOString();
-    // Clear existing data when resetting
     if (options?.reset) {
         db.exec(`
+      DELETE FROM nba_overrides;
+      DELETE FROM short_links;
       DELETE FROM idempotency_keys;
       DELETE FROM retention_job_logs;
       DELETE FROM model_proposals;
@@ -324,7 +298,6 @@ export function seedDatabase(db, options) {
             regionStates: ['Karnataka', 'Tamil Nadu'],
             capacity: 0,
         },
-        // 6 L2 Managers
         {
             id: 'l2-mh-mumbai',
             email: 'l2.mumbai@recoveriq.in',
@@ -412,7 +385,7 @@ export function seedDatabase(db, options) {
         { city: CITIES[9], count: 2, prefix: 'ggn' },
         { city: CITIES[10], count: 4, prefix: 'chn' },
         { city: CITIES[11], count: 2, prefix: 'cbe' },
-    ]; // total = 40 agents
+    ];
     const agentsByCity = new Map();
     let agentSeq = 1;
     for (const spec of agentCountsByCity) {
@@ -431,7 +404,7 @@ export function seedDatabase(db, options) {
                 city: spec.city.city,
                 pincodes: spec.city.pincodes,
                 regionStates: [spec.city.state],
-                capacity: 95,
+                capacity: spec.prefix === 'ggn' ? 98 : 90,
             };
             users.push(u);
             cityAgents.push(u);
@@ -452,11 +425,12 @@ export function seedDatabase(db, options) {
       loan_type, emi_amount, missed_emi_count, outstanding_amount, original_outstanding,
       dpd, dpd_bucket, is_default, status, language, sms_consent, whatsapp_consent,
       email_consent, call_consent, payment_history_json, risk_score, risk_reasons_json,
+      priority_score, overdue_amount, statistical_prob, next_best_action_json,
       channel, channel_reason, hardship_flag, broken_ptp_count, no_contact_count,
       latest_sentiment, assigned_agent_id, dispute_reason, dispute_owner_id, dispute_sla_due_at,
       is_synthetic, anonymized_at, closed_at, created_at, updated_at
     ) VALUES (
-      ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, ?, ?, ?
+      ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, ?, ?, ?
     )
   `);
     const insertEvent = db.prepare(`
@@ -486,6 +460,10 @@ export function seedDatabase(db, options) {
       idempotency_key, status, receipt_no, utr, created_at, updated_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
+    const insertShortLink = db.prepare(`
+    INSERT INTO short_links (code, payment_token, case_id, expires_at, created_at)
+    VALUES (?, ?, ?, ?, ?)
+  `);
     const insertWebhook = db.prepare(`
     INSERT INTO webhook_events (id, event_id, event_type, payload_json, signature, verified, processed_at)
     VALUES (?, ?, ?, ?, ?, 1, ?)
@@ -507,7 +485,6 @@ export function seedDatabase(db, options) {
       before_json, after_json, ip_address, user_agent, prev_hash, entry_hash
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
-    // Weighted city picker
     const totalWeight = CITIES.reduce((s, c) => s + c.weight, 0);
     const pickCity = () => {
         let r = rng() * totalWeight;
@@ -535,32 +512,71 @@ export function seedDatabase(db, options) {
             before_json: null,
             after_json: afterJson,
             ip_address: '127.0.0.1',
-            user_agent: 'RecoverIQ-Seed/1.0',
+            user_agent: 'RecoverIQ-Seed/2.0',
             prev_hash: prevHash,
         };
         const entry_hash = computeEntryHash(row);
         insertAudit.run(row.id, row.seq_no, row.created_at, row.actor_id, row.actor_role, row.action, row.entity_type, row.entity_id, row.before_json, row.after_json, row.ip_address, row.user_agent, row.prev_hash, entry_hash);
         prevHash = entry_hash;
     };
+    const usedAccountNos = new Set();
+    const nextUniqueAccountNo = (prefix) => {
+        while (true) {
+            const num = `${randInt(100000, 999999)}${randInt(100000, 999999)}`;
+            const candidate = `RIQ-${prefix}-${num}`;
+            if (!usedAccountNos.has(candidate)) {
+                usedAccountNos.add(candidate);
+                return candidate;
+            }
+        }
+    };
+    // Pre-group notes by sentiment band and language for realistic regional variation
+    const positiveNotes = SAMPLE_NOTES.filter((n) => n.sentiment > 0.2);
+    const neutralNotes = SAMPLE_NOTES.filter((n) => n.sentiment >= -0.2 && n.sentiment <= 0.2);
+    const negativeNotes = SAMPLE_NOTES.filter((n) => n.sentiment < -0.2);
+    const pickRegionalNote = (citySpec) => {
+        const localNotes = SAMPLE_NOTES.filter((n) => n.lang === citySpec.language);
+        const roll = rng() + citySpec.baseMoodBias;
+        const band = roll > 0.65 ? positiveNotes : roll > 0.35 ? neutralNotes : negativeNotes;
+        const localBand = band.filter((n) => n.lang === citySpec.language || n.lang === 'en');
+        const pool = localBand.length > 0 ? localBand : localNotes.length > 0 ? localNotes : band;
+        return pick(pool);
+    };
     const runSeedTx = db.transaction(() => {
         for (const u of users) {
             insertUser.run(u.id, u.email, passwordHash, u.name, u.role, u.managerId, u.state, u.city, JSON.stringify(u.pincodes), JSON.stringify(u.regionStates), u.capacity, nowIso);
         }
+        appendAuditSeed('system', 'SYSTEM', 'SEED_INITIALIZED', 'system', 'seed-2026', { users: users.length, targetCases: 3000 }, nowIso);
+        appendAuditSeed('exec-1', 'EXECUTIVE', 'POLICY_CONFIGURED', 'system_config', 'compliance_config', DEFAULT_CONFIG.compliance_config, nowIso);
+        appendAuditSeed('l1-west-north', 'L1_MANAGER', 'DEFAULT_RULE_REVIEWED', 'system_config', 'default_rule', DEFAULT_CONFIG.default_rule, nowIso);
         const totalCases = 3000;
         const agentLoads = new Map();
         for (let idx = 1; idx <= totalCases; idx++) {
             const citySpec = pickCity();
             const cityAgents = agentsByCity.get(citySpec.city);
-            // Pick agent in city with lowest current load (balanced pin-code cluster assignment)
-            const agent = cityAgents.reduce((best, cand) => {
-                const lBest = agentLoads.get(best.id) || 0;
-                const lCand = agentLoads.get(cand.id) || 0;
-                return lCand < lBest ? cand : best;
-            }, cityAgents[0]);
+            // Introduce realistic skew on #1 agents in Mumbai, Pune, Bengaluru, New Delhi so they start overloaded (>100% cap)
+            // while other agents in the same city have spare capacity for one-click Auto-balance
+            let agent;
+            const skewedLead = (citySpec.city === 'Pune' ||
+                citySpec.city === 'Mumbai' ||
+                citySpec.city === 'Bengaluru' ||
+                citySpec.city === 'New Delhi') &&
+                (agentLoads.get(cityAgents[0].id) || 0) < 122 &&
+                rng() < 0.72;
+            if (skewedLead) {
+                agent = cityAgents[0];
+            }
+            else {
+                agent = cityAgents.reduce((best, cand) => {
+                    const lBest = agentLoads.get(best.id) || 0;
+                    const lCand = agentLoads.get(cand.id) || 0;
+                    return lCand < lBest ? cand : best;
+                }, cityAgents[0]);
+            }
             agentLoads.set(agent.id, (agentLoads.get(agent.id) || 0) + 1);
             const loanType = rng() < 0.62 ? 'PERSONAL_LOAN' : 'TWO_WHEELER';
             const prefix = loanType === 'PERSONAL_LOAN' ? 'PL' : 'TW';
-            const accountNo = `RIQ-${prefix}-${String(idx).padStart(6, '0')}`;
+            const accountNo = nextUniqueAccountNo(prefix);
             const accountLast4 = accountNo.slice(-4);
             const accountHash = hashAccountNo(accountNo);
             const borrowerName = `${pick(FIRST_NAMES)} ${pick(LAST_NAMES)}`;
@@ -568,7 +584,6 @@ export function seedDatabase(db, options) {
             const phoneLast4 = phone.slice(-4);
             const pincode = pick(citySpec.pincodes);
             const address = `${randInt(11, 480)}, ${pick(STREET_LOCALITIES)}, ${citySpec.city}, ${citySpec.state} - ${pincode}`;
-            // Realistic jitter (~3km radius) around city coordinates
             const lat = Number((citySpec.lat + (rng() - 0.5) * 0.06).toFixed(5));
             const lng = Number((citySpec.lng + (rng() - 0.5) * 0.06).toFixed(5));
             const emiAmount = loanType === 'PERSONAL_LOAN' ? randInt(4, 24) * 1000 : randInt(2, 7) * 500;
@@ -583,39 +598,45 @@ export function seedDatabase(db, options) {
             const dpdBucket = computeDpdBucket(dpd);
             const missedEmiCount = Math.max(1, Math.min(6, Math.ceil(dpd / 28)));
             const originalOutstanding = emiAmount * (missedEmiCount + randInt(2, 10));
-            // Realistic status mix
             const statusRoll = rng();
             let status = 'OVERDUE';
-            if (statusRoll < 0.14)
+            if (statusRoll < 0.16)
                 status = 'PAID';
-            else if (statusRoll < 0.28)
+            else if (statusRoll < 0.3)
                 status = 'PROMISED';
-            else if (statusRoll < 0.33)
+            else if (statusRoll < 0.35)
                 status = 'PAYMENT_PENDING';
-            else if (statusRoll < 0.37)
+            else if (statusRoll < 0.39)
                 status = 'DISPUTED';
-            else if (statusRoll < 0.43)
+            else if (statusRoll < 0.45)
                 status = 'ESCALATED';
-            else if (statusRoll < 0.48)
+            else if (statusRoll < 0.5)
                 status = 'RESTRUCTURE';
             const outstandingAmount = status === 'PAID' ? 0 : originalOutstanding;
-            const brokenPtpCount = status === 'ESCALATED' ? randInt(2, 3) : rng() < 0.22 ? randInt(1, 2) : 0;
+            const overdueAmount = status === 'PAID'
+                ? 0
+                : computeOverdueAmount(emiAmount, missedEmiCount, outstandingAmount);
+            const brokenPtpCount = status === 'ESCALATED'
+                ? randInt(2, 3)
+                : status !== 'PAID' && rng() < 0.1
+                    ? randInt(1, 2)
+                    : 0;
             const noContactCount = rng() < 0.25 ? randInt(1, 3) : 0;
-            const lang = rng() < 0.65 ? citySpec.language : 'en';
+            const lang = rng() < 0.68 ? citySpec.language : 'en';
             const smsConsent = rng() < 0.94 ? 1 : 0;
             const waConsent = rng() < 0.9 ? 1 : 0;
             const emailConsent = rng() < 0.85 ? 1 : 0;
             const callConsent = rng() < 0.95 ? 1 : 0;
             const payHistory = [
-                { month: 'M-3', paid: rng() < 0.7 },
+                { month: 'M-4', paid: rng() < 0.78 },
+                { month: 'M-3', paid: rng() < 0.65 },
                 { month: 'M-2', paid: rng() < 0.45 },
                 { month: 'M-1', paid: status === 'PAID' || rng() < 0.22 },
             ];
-            // Add sample note on ~18% of cases (always on first 60 cases for rich UI)
             let latestSentiment = null;
             let hardshipFlag = status === 'RESTRUCTURE' ? 1 : 0;
-            const hasSeedNote = idx <= 60 || rng() < 0.16;
-            const chosenNote = hasSeedNote ? SAMPLE_NOTES[(idx + Math.floor(rng() * 5)) % SAMPLE_NOTES.length] : null;
+            const hasSeedNote = idx <= 90 || rng() < 0.2;
+            const chosenNote = hasSeedNote ? pickRegionalNote(citySpec) : null;
             if (chosenNote) {
                 latestSentiment = chosenNote.sentiment;
                 if (chosenNote.hardship)
@@ -634,45 +655,118 @@ export function seedDatabase(db, options) {
                 paymentHistory: payHistory,
             }, DEFAULT_CONFIG.scoring_weights);
             const channelDecision = decideChannel(scoring.score, dpd, hardshipFlag === 1, DEFAULT_CONFIG.channel_config);
+            const hasAnyConsent = smsConsent === 1 || waConsent === 1 || emailConsent === 1 || callConsent === 1;
+            const priority = computePriorityScore({
+                riskScore: scoring.score,
+                status,
+                overdueAmount,
+                outstandingAmount,
+                noContactCount,
+                hardshipFlag: hardshipFlag === 1,
+                hasAnyConsent,
+            });
+            const nba = computeNextBestAction({
+                status,
+                channel: channelDecision.channel,
+                riskScore: scoring.score,
+                priorityScore: priority.priorityScore,
+                dpd,
+                overdueAmount,
+                hardshipFlag: hardshipFlag === 1,
+                brokenPtpCount,
+                noContactCount,
+                latestSentiment,
+                language: lang,
+            });
             const isDefault = evaluateDefaultRule(missedEmiCount, dpd, DEFAULT_CONFIG.default_rule)
                 ? 1
                 : 0;
             const caseId = `case-${String(idx).padStart(4, '0')}`;
-            const daysAgo = randInt(1, 25);
+            const daysAgo = randInt(3, 45);
             const createdTs = new Date(now.getTime() - daysAgo * 86400_000).toISOString();
-            const closedTs = status === 'PAID' ? new Date(now.getTime() - randInt(0, 6) * 86400_000).toISOString() : null;
+            const closedDaysAgo = randInt(0, 18); // spread across last 7d & 8..18d so weekly target != all-time
+            const closedTs = status === 'PAID'
+                ? new Date(now.getTime() - closedDaysAgo * 86400_000 - randInt(1, 20) * 3600_000).toISOString()
+                : null;
+            const updatedTs = closedTs ||
+                new Date(now.getTime() - randInt(1, 336) * 3600_000).toISOString();
             const disputeReason = status === 'DISPUTED' ? 'Excess penal interest disputed by borrower' : null;
             const disputeOwner = status === 'DISPUTED' ? agent.managerId : null;
             const disputeSla = status === 'DISPUTED'
                 ? new Date(now.getTime() + randInt(6, 42) * 3600_000).toISOString()
                 : null;
-            insertCase.run(caseId, accountHash, encryptField(accountNo), accountLast4, borrowerName, encryptField(phone), phoneLast4, encryptField(address), citySpec.city, citySpec.state, pincode, lat, lng, loanType, emiAmount, missedEmiCount, outstandingAmount, originalOutstanding, dpd, dpdBucket, isDefault, status, lang, smsConsent, waConsent, emailConsent, callConsent, JSON.stringify(payHistory), scoring.score, JSON.stringify(scoring.reasons), channelDecision.channel, channelDecision.reason, hardshipFlag, brokenPtpCount, noContactCount, latestSentiment, agent.id, disputeReason, disputeOwner, disputeSla, closedTs, createdTs, nowIso);
+            insertCase.run(caseId, accountHash, encryptField(accountNo), accountLast4, borrowerName, encryptField(phone), phoneLast4, encryptField(address), citySpec.city, citySpec.state, pincode, lat, lng, loanType, emiAmount, missedEmiCount, outstandingAmount, originalOutstanding, dpd, dpdBucket, isDefault, status, lang, smsConsent, waConsent, emailConsent, callConsent, JSON.stringify(payHistory), scoring.score, JSON.stringify(scoring.reasons), priority.priorityScore, overdueAmount, scoring.statisticalProb, JSON.stringify(nba), channelDecision.channel, channelDecision.reason, hardshipFlag, brokenPtpCount, noContactCount, latestSentiment, agent.id, disputeReason, disputeOwner, disputeSla, closedTs, createdTs, updatedTs);
+            // Intake + initial score audit log entry for every case (3,000 entries)
+            appendAuditSeed('system', 'SYSTEM', 'CASE_INTAKE_SCORED', 'case', caseId, {
+                city: citySpec.city,
+                state: citySpec.state,
+                riskScore: scoring.score,
+                priorityScore: priority.priorityScore,
+                channel: channelDecision.channel,
+                assignedAgentId: agent.id,
+            }, createdTs);
             if (chosenNote) {
-                const noteTs = new Date(now.getTime() - randInt(1, 10) * 86400_000).toISOString();
-                insertNote.run(uuidv4(), caseId, agent.id, chosenNote.text, chosenNote.lang, chosenNote.reason, null, chosenNote.sentiment, chosenNote.hardship, 0.89, 'multilingual-lexicon-v1', noteTs, noteTs);
+                // Spread across 60 days so 30d vs prior 30d trend is meaningful
+                const noteDaysAgo = randInt(1, 58);
+                const noteTs = new Date(now.getTime() - noteDaysAgo * 86400_000).toISOString();
+                const noteId = uuidv4();
+                insertNote.run(noteId, caseId, agent.id, chosenNote.text, chosenNote.lang, chosenNote.reason, null, chosenNote.sentiment, chosenNote.hardship, 0.89, 'multilingual-lexicon-v1', noteTs, noteTs);
                 insertEvent.run(uuidv4(), caseId, 'BORROWER_NOTE', agent.id, `Recorded ${chosenNote.lang.toUpperCase()} note (${chosenNote.reason}, sentiment ${chosenNote.sentiment})`, JSON.stringify({ reason: chosenNote.reason, sentiment: chosenNote.sentiment }), noteTs);
+                appendAuditSeed(agent.id, 'AGENT', 'BORROWER_NOTE_CONFIRMED', 'borrower_note', noteId, { caseId, language: chosenNote.lang, reason: chosenNote.reason, sentiment: chosenNote.sentiment }, noteTs);
             }
-            // Seed active promises for PROMISED cases (due soon so Time Machine demonstrates live breaks!)
+            // Promise-to-Pay seeding: realistic KEPT vs BROKEN spread by DPD bucket, region, and agent
             if (status === 'PROMISED') {
-                const dueOffsetDays = idx % 3 === 0 ? 2 : idx % 3 === 1 ? 4 : -1;
+                const dueOffsetDays = idx % 4 === 0 ? -3 : (idx % 5) + 1;
                 const pDate = new Date(now.getTime() + dueOffsetDays * 86400_000)
                     .toISOString()
                     .slice(0, 10);
-                insertPromise.run(uuidv4(), caseId, agent.id, emiAmount, pDate, 'ACTIVE', null, null, createdTs, null);
+                const pId = uuidv4();
+                insertPromise.run(pId, caseId, agent.id, emiAmount, pDate, 'ACTIVE', null, null, createdTs, null);
                 insertEvent.run(uuidv4(), caseId, 'PROMISE_CREATED', agent.id, `Promise to pay ₹${emiAmount.toLocaleString('en-IN')} by ${pDate}`, JSON.stringify({ amount: emiAmount, date: pDate }), createdTs);
+                appendAuditSeed(agent.id, 'AGENT', 'PROMISE_CREATED', 'promise', pId, { caseId, promisedAmount: emiAmount, promisedDate: pDate }, createdTs);
             }
-            else if (brokenPtpCount > 0 && idx <= 500) {
-                const pastDate = new Date(now.getTime() - 4 * 86400_000).toISOString().slice(0, 10);
-                insertPromise.run(uuidv4(), caseId, agent.id, emiAmount, pastDate, 'BROKEN', 'Schedule field follow-up or soft restructure offer', status === 'ESCALATED' ? agent.managerId : null, createdTs, nowIso);
+            else if (status === 'PAID') {
+                // Regional & DPD-bucket dependent probability that PAID case cured via a kept promise
+                const dpdFactor = dpd <= 30 ? 0.88 : dpd <= 60 ? 0.78 : dpd <= 90 ? 0.65 : 0.5;
+                const keptProb = Math.min(0.92, Math.max(0.48, dpdFactor + citySpec.baseMoodBias * 0.25));
+                if (rng() < keptProb) {
+                    const pDate = new Date((closedTs ? new Date(closedTs).getTime() : now.getTime()) + 86400_000)
+                        .toISOString()
+                        .slice(0, 10);
+                    const pId = uuidv4();
+                    insertPromise.run(pId, caseId, agent.id, emiAmount, pDate, 'KEPT', null, null, createdTs, closedTs || nowIso);
+                    appendAuditSeed('webhook-gateway', 'SYSTEM', 'PROMISE_KEPT', 'promise', pId, { caseId, promisedAmount: emiAmount, promisedDate: pDate }, closedTs || nowIso);
+                }
             }
-            // Seed verified webhook payments for PAID cases
+            else if (brokenPtpCount === 0 && payHistory.some((p) => p.paid) && rng() < 0.24) {
+                // Prior-cycle kept partial promise on still-open multi-EMI accounts (realistic DPD/region spread)
+                const dpdFactor = dpd <= 30 ? 0.8 : dpd <= 60 ? 0.62 : 0.42;
+                if (rng() < Math.max(0.25, dpdFactor + citySpec.baseMoodBias * 0.2)) {
+                    const pDate = new Date(now.getTime() - randInt(18, 35) * 86400_000)
+                        .toISOString()
+                        .slice(0, 10);
+                    const pId = uuidv4();
+                    insertPromise.run(pId, caseId, agent.id, emiAmount, pDate, 'KEPT', null, null, createdTs, createdTs);
+                }
+            }
+            // Seed BROKEN promises across portfolio for realistic spread (overall ~52-63% kept rate)
+            if (brokenPtpCount > 0) {
+                const pastDate = new Date(now.getTime() - randInt(4, 15) * 86400_000)
+                    .toISOString()
+                    .slice(0, 10);
+                const pId = uuidv4();
+                insertPromise.run(pId, caseId, agent.id, emiAmount, pastDate, 'BROKEN', 'Schedule field follow-up or soft restructure offer', status === 'ESCALATED' ? agent.managerId : null, createdTs, updatedTs);
+                appendAuditSeed('scheduler', 'SYSTEM', 'PROMISE_BROKEN', 'promise', pId, { caseId, promisedDate: pastDate, brokenPtpCount }, updatedTs);
+            }
+            // Seed verified webhook payments & short links
             if (status === 'PAID') {
                 const orderId = `order_seed_${idx}`;
                 const evtId = `evt_seed_${idx}`;
                 const receiptNo = `RCPT-2026-${String(idx).padStart(5, '0')}`;
                 const utr = `UTR${randInt(100000000, 999999999)}`;
                 const payTs = closedTs || nowIso;
-                insertPayment.run(uuidv4(), caseId, agent.id, originalOutstanding, rng() < 0.6 ? 'DIGITAL_UPI' : 'AGENT_SPOT', orderId, `tok_seed_${idx}`, `idem_seed_${idx}`, 'CAPTURED', receiptNo, utr, payTs, payTs);
+                const payChannel = channelDecision.channel === 'DIGITAL' ? 'DIGITAL_UPI' : rng() < 0.45 ? 'DIGITAL_UPI' : 'AGENT_SPOT';
+                insertPayment.run(uuidv4(), caseId, agent.id, originalOutstanding, payChannel, orderId, `tok_seed_${idx}`, `idem_seed_${idx}`, 'CAPTURED', receiptNo, utr, payTs, payTs);
                 const payload = JSON.stringify({
                     event_id: evtId,
                     event: 'payment.captured',
@@ -687,47 +781,74 @@ export function seedDatabase(db, options) {
                     .digest('hex');
                 insertWebhook.run(uuidv4(), evtId, 'payment.captured', payload, sig, payTs);
                 insertEvent.run(uuidv4(), caseId, 'PAYMENT_CAPTURED', agent.id, `Verified payment of ₹${originalOutstanding.toLocaleString('en-IN')} (Receipt ${receiptNo})`, JSON.stringify({ receiptNo, utr }), payTs);
+                appendAuditSeed('webhook-gateway', 'SYSTEM', 'PAYMENT_WEBHOOK_CAPTURED', 'case', caseId, { status: 'PAID', receiptNo, utr, amount: originalOutstanding }, payTs);
             }
             else if (status === 'PAYMENT_PENDING') {
-                insertPayment.run(uuidv4(), caseId, agent.id, emiAmount, 'AGENT_SPOT', `order_pend_${idx}`, `tok_pend_${idx}`, `idem_pend_${idx}`, 'PENDING', null, null, nowIso, nowIso);
+                const order = paymentGateway.createOrder({
+                    caseId,
+                    amount: overdueAmount || emiAmount,
+                    borrowerName,
+                    accountLast4,
+                });
+                insertPayment.run(uuidv4(), caseId, agent.id, overdueAmount || emiAmount, 'AGENT_SPOT', order.orderId, order.token, `idem_pend_${idx}`, 'PENDING', null, null, updatedTs, updatedTs);
+                const code = `rq${String(idx).padStart(4, '0')}`;
+                insertShortLink.run(code, order.token, caseId, new Date(now.getTime() + 14 * 86400_000).toISOString(), updatedTs);
             }
-            // Seed field visit check-ins (for map & cost-per-recovery)
-            if (idx <= 160 && channelDecision.channel === 'FIELD') {
+            // Seed field visit check-ins
+            if (idx <= 220 && channelDecision.channel === 'FIELD') {
                 const flagged = idx % 9 === 0 ? 1 : 0;
                 const vLat = flagged ? lat + 0.012 : lat + (rng() - 0.5) * 0.002;
                 const vLng = flagged ? lng + 0.012 : lng + (rng() - 0.5) * 0.002;
                 const dist = flagged ? randInt(720, 1850) : randInt(25, 290);
-                const visitTs = new Date(now.getTime() - randInt(0, 72) * 3600_000).toISOString();
-                insertVisit.run(uuidv4(), caseId, agent.id, vLat, vLng, dist, flagged, status === 'PAID' ? 'COLLECTED' : 'MET_BORROWER', flagged ? 'Parked near main junction due to narrow lane' : 'Visited borrower residence', visitTs);
+                const visitTs = new Date(now.getTime() - randInt(1, 96) * 3600_000).toISOString();
+                const visitId = uuidv4();
+                insertVisit.run(visitId, caseId, agent.id, vLat, vLng, dist, flagged, status === 'PAID' ? 'COLLECTED' : 'MET_BORROWER', flagged ? 'Parked near main junction due to narrow lane' : 'Visited borrower residence', visitTs);
+                appendAuditSeed(agent.id, 'AGENT', 'FIELD_VISIT_CHECKIN', 'visit_checkin', visitId, { caseId, distanceMeters: dist, flaggedDistance: Boolean(flagged) }, visitTs);
             }
-            // Seed nudges (for digital cost & compliance tracking)
-            if (idx <= 450) {
+            // Seed nudges with relative short links (no localhost URLs)
+            if (idx <= 520) {
                 const ch = rng() < 0.55 ? 'WHATSAPP' : rng() < 0.85 ? 'SMS' : 'EMAIL';
                 const cost = ch === 'WHATSAPP' ? 0.85 : ch === 'SMS' ? 0.25 : 0.05;
-                const nudgeTs = new Date(now.getTime() - randInt(1, 5) * 86400_000).toISOString();
-                insertNudge.run(uuidv4(), caseId, agent.id, ch, lang, 'REMINDER_SOFT', `Reminder: EMI of ₹${emiAmount.toLocaleString('en-IN')} overdue for ${accountLast4}.`, `http://localhost:5173/pay/demo-${caseId}`, 'DELIVERED', cost, `msg_${idx}`, nudgeTs);
+                const nudgeTs = new Date(now.getTime() - randInt(1, 6) * 86400_000).toISOString();
+                const shortCode = `n${String(idx).padStart(5, '0')}`;
+                const order = paymentGateway.createOrder({
+                    caseId,
+                    amount: overdueAmount || emiAmount,
+                    borrowerName,
+                    accountLast4,
+                });
+                insertShortLink.run(shortCode, order.token, caseId, new Date(now.getTime() + 14 * 86400_000).toISOString(), nudgeTs);
+                const linkPath = `/p/${shortCode}`;
+                const rendered = messagingAdapter.renderTemplate({
+                    borrowerName,
+                    accountLast4,
+                    amountInr: overdueAmount || emiAmount,
+                    language: lang,
+                    templateCode: hardshipFlag ? 'RESTRUCTURE_OFFER' : 'REMINDER_SOFT',
+                    paymentLink: linkPath,
+                });
+                const nudgeId = uuidv4();
+                insertNudge.run(nudgeId, caseId, agent.id, ch, lang, hardshipFlag ? 'RESTRUCTURE_OFFER' : 'REMINDER_SOFT', rendered.body, linkPath, 'DELIVERED', cost, `msg_${idx}`, nudgeTs);
                 insertCompliance.run(uuidv4(), caseId, agent.id, `NUDGE_${ch}`, 'ALLOWED', 'ALL_CLEAR', 'All policy checks passed (window 08:00-19:00 IST, consent verified, under cap)', JSON.stringify({ hour: 11, weeklyCount: 1 }), nudgeTs);
+                appendAuditSeed(agent.id, 'AGENT', 'NUDGE_DISPATCHED', 'nudge', nudgeId, { caseId, channel: ch, language: lang, deliveryStatus: 'DELIVERED' }, nudgeTs);
             }
-            // Seed a few blocked compliance examples for rich compliance dashboard
-            if (idx <= 28) {
+            // Seed blocked compliance examples
+            if (idx <= 36) {
                 const blockedRule = idx % 3 === 0 ? 'RBI_QUIET_HOURS' : idx % 3 === 1 ? 'FREQ_CAP_WEEKLY' : 'DISPUTE_HOLD';
                 const blockedReason = blockedRule === 'RBI_QUIET_HOURS'
-                    ? 'Blocked: 21:15 IST is outside RBI permitted window (08:00–19:00 IST)'
+                    ? 'Blocked: 21:15 IST is outside permitted window (08:00–19:00 IST)'
                     : blockedRule === 'FREQ_CAP_WEEKLY'
                         ? 'Blocked: 3/3 weekly nudges already sent in rolling 7 days'
                         : 'Blocked: Case is under active DISPUTE_HOLD';
-                insertCompliance.run(uuidv4(), caseId, agent.id, 'NUDGE_WHATSAPP', 'BLOCKED', blockedRule, blockedReason, JSON.stringify({ simulatedSeed: true }), nowIso);
+                const compTs = new Date(now.getTime() - randInt(1, 72) * 3600_000).toISOString();
+                insertCompliance.run(uuidv4(), caseId, agent.id, 'NUDGE_WHATSAPP', 'BLOCKED', blockedRule, blockedReason, JSON.stringify({ simulatedSeed: true }), compTs);
+                appendAuditSeed(agent.id, 'AGENT', 'COMPLIANCE_NUDGE_BLOCKED', 'case', caseId, { ruleCode: blockedRule, reason: blockedReason }, compTs);
             }
         }
-        // Seed initial tamper-evident audit logs
-        appendAuditSeed('system', 'SYSTEM', 'SEED_INITIALIZED', 'system', 'seed-2026', { users: users.length, syntheticCases: totalCases }, nowIso);
-        appendAuditSeed('exec-1', 'EXECUTIVE', 'POLICY_CONFIGURED', 'system_config', 'compliance_config', DEFAULT_CONFIG.compliance_config, nowIso);
-        appendAuditSeed('l1-west-north', 'L1_MANAGER', 'DEFAULT_RULE_REVIEWED', 'system_config', 'default_rule', DEFAULT_CONFIG.default_rule, nowIso);
     });
     runSeedTx();
     return { users: users.length, cases: 3000 };
 }
-// Allow running directly via `tsx src/db/seed.ts`
 const isMain = process.argv[1] && process.argv[1].endsWith('seed.ts');
 if (isMain) {
     const db = getDb();

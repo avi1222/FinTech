@@ -50,4 +50,30 @@ describe('Tamper-Evident Audit Hash Chain', () => {
 
     db.close();
   });
+
+  it('verifies 20,000 chained audit entries in under 3,000 ms', () => {
+    const db = getDb(':memory:');
+    runMigrations(db);
+
+    const tx = db.transaction(() => {
+      for (let i = 0; i < 20000; i++) {
+        logAudit(db, {
+          actorId: 'exec-1',
+          actorRole: 'EXECUTIVE',
+          action: i % 3 === 0 ? 'CASE_SCORED' : i % 3 === 1 ? 'NUDGE_SENT' : 'PAYMENT_CAPTURED',
+          entityType: 'case',
+          entityId: `case-${i % 3000}`,
+          after: { seq: i + 1 },
+        });
+      }
+    });
+    tx();
+
+    const result = verifyAuditChain(db);
+    expect(result.valid).toBe(true);
+    expect(result.totalChecked).toBe(20000);
+    expect(result.durationMs).toBeLessThan(3000);
+
+    db.close();
+  });
 });

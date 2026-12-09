@@ -1,0 +1,62 @@
+{
+  "measuredAt": "2026-12-09T10:31:31.019Z",
+  "dataset": {
+    "casesCount": 10500,
+    "auditChainEntries": 20001,
+    "auditChainValid": true,
+    "auditVerifySingleRunMs": 139
+  },
+  "hardware": {
+    "platform": "darwin x64",
+    "cpuModel": "Intel(R) Core(TM) i7-9750H CPU @ 2.60GHz",
+    "cpuCores": 12,
+    "memoryGb": 16,
+    "nodeVersion": "v22.23.5"
+  },
+  "endpoints": [
+    {
+      "name": "GET /api/health",
+      "totalRequests": 300,
+      "concurrency": 30,
+      "okCount": 300,
+      "errorCount": 0,
+      "throughputRps": 1840.3,
+      "p50Ms": 14.9,
+      "p95Ms": 29.04,
+      "p99Ms": 39.82
+    },
+    {
+      "name": "GET /api/cases?page=1&limit=25",
+      "totalRequests": 150,
+      "concurrency": 15,
+      "okCount": 150,
+      "errorCount": 0,
+      "throughputRps": 57,
+      "p50Ms": 226.49,
+      "p95Ms": 473.61,
+      "p99Ms": 482.88
+    },
+    {
+      "name": "GET /api/dashboard/overview",
+      "totalRequests": 60,
+      "concurrency": 8,
+      "okCount": 60,
+      "errorCount": 0,
+      "throughputRps": 17,
+      "p50Ms": 352.36,
+      "p95Ms": 813.19,
+      "p99Ms": 818.3
+    },
+    {
+      "name": "POST /api/audit/verify (20,000 rows)",
+      "totalRequests": 10,
+      "concurrency": 2,
+      "okCount": 10,
+      "errorCount": 0,
+      "throughputRps": 7.1,
+      "p50Ms": 274.66,
+      "p95Ms": 297.16,
+      "p99Ms": 297.16
+    }
+  ]
+}

@@ -22,7 +22,10 @@ import modelRoutes from './routes/model.js';
 import notesRoutes from './routes/notes.js';
 import nudgesRoutes from './routes/nudges.js';
 import paymentsRoutes from './routes/payments.js';
+import portalRoutes from './routes/portal.js';
 import promisesRoutes from './routes/promises.js';
+import publicRoutes from './routes/public.js';
+import scaleRoutes from './routes/scale.js';
 import sentimentRoutes from './routes/sentiment.js';
 import settingsRoutes from './routes/settings.js';
 import syncRoutes from './routes/sync.js';
@@ -34,10 +37,50 @@ export function createApp() {
     const app = express();
     app.set('trust proxy', 1);
     app.use(helmet({
-        contentSecurityPolicy: false,
+        referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
+        contentSecurityPolicy: {
+            directives: {
+                defaultSrc: ["'self'"],
+                scriptSrc: ["'self'", "'unsafe-inline'"],
+                styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
+                styleSrcElem: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
+                imgSrc: [
+                    "'self'",
+                    'data:',
+                    'blob:',
+                    'https://*.basemaps.cartocdn.com',
+                    'https://*.tile.openstreetmap.org',
+                    'https://server.arcgisonline.com',
+                ],
+                connectSrc: [
+                    "'self'",
+                    'https://*.basemaps.cartocdn.com',
+                    'https://*.tile.openstreetmap.org',
+                    'https://server.arcgisonline.com',
+                ],
+                fontSrc: ["'self'", 'data:', 'https://fonts.gstatic.com'],
+                objectSrc: ["'none'"],
+                upgradeInsecureRequests: null,
+            },
+        },
     }));
+    const allowedOrigins = new Set([
+        config.clientOrigin,
+        config.publicBaseUrl,
+        'http://localhost:5173',
+        'http://127.0.0.1:5173',
+        'http://localhost:4000',
+        'http://127.0.0.1:4000',
+    ].filter(Boolean));
     app.use(cors({
-        origin: true,
+        origin: (origin, callback) => {
+            if (!origin || allowedOrigins.has(origin) || origin.endsWith('.onrender.com')) {
+                callback(null, true);
+            }
+            else {
+                callback(null, false);
+            }
+        },
         credentials: true,
     }));
     // Capture rawBody for strict HMAC webhook signature verification
@@ -48,15 +91,33 @@ export function createApp() {
         },
     }));
     app.use('/api', apiRateLimiter);
-    app.get('/api/health', (_req, res) => {
-        const counts = db.prepare('SELECT COUNT(*) as totalCases FROM cases').get();
-        res.json({
-            status: 'ok',
-            service: 'RecoverIQ API',
-            tagline: 'One case. One trail. Full visibility.',
-            totalCases: counts.totalCases,
-        });
-    });
+    const healthHandler = (_req, res) => {
+        try {
+            const counts = db
+                .prepare(`SELECT
+            (SELECT COUNT(*) FROM cases) as totalCases,
+            (SELECT COUNT(*) FROM audit_logs) as auditEntries,
+            (SELECT COUNT(*) FROM users WHERE role = 'AGENT' AND active = 1) as activeAgents`)
+                .get();
+            res.json({
+                status: 'ok',
+                dbOk: true,
+                version: '1.0.0',
+                uptimeSec: Math.round(process.uptime()),
+                service: 'RecoverIQ API',
+                tagline: 'One case. One trail. Full visibility.',
+                ...counts,
+            });
+        }
+        catch {
+            res.status(503).json({ status: 'degraded', dbOk: false });
+        }
+    };
+    app.get('/api/health', healthHandler);
+    app.get('/health', healthHandler);
+    app.use('/api/public', publicRoutes);
+    app.use('/api/portal', portalRoutes);
+    app.use('/api/scale', scaleRoutes);
     app.use('/api/auth', authRoutes);
     app.use('/api/cases', casesRoutes);
     app.use('/api/intake', intakeRoutes);
@@ -82,6 +143,13 @@ export function createApp() {
             res.sendFile(path.join(clientDist, 'index.html'));
         });
     }
+    // Global error handler — never leak stack traces to clients
+    app.use((err, _req, res, _next) => {
+        console.error('[RecoverIQ Error]', err.message);
+        res.status(err.status || 500).json({
+            error: err.status && err.status < 500 ? err.message : 'Internal server error',
+        });
+    });
     return app;
 }
 const isMain = process.argv[1] && process.argv[1].endsWith('index.ts') ||
@@ -90,5 +158,10 @@ if (isMain) {
     const app = createApp();
     app.listen(config.port, () => {
         console.log(`[RecoverIQ] API server listening on http://localhost:${config.port}`);
+        if (config.keepAliveUrl) {
+            setInterval(() => {
+                fetch(config.keepAliveUrl).catch(() => undefined);
+            }, 10 * 60_000);
+        }
     });
 }

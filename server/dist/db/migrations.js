@@ -6,18 +6,18 @@ export const DEFAULT_CONFIG = {
     },
     scoring_weights: {
         dpdPerDay: 0.3,
-        dpdCap: 35,
-        missedEmiWeight: 8,
-        brokenPtpWeight: 9,
+        dpdCap: 28,
+        missedEmiWeight: 7.5,
+        brokenPtpWeight: 8,
         recentPaymentBonus: -10,
-        negativeSentimentWeight: 10,
-        hardshipWeight: 6,
-        noContactWeight: 4,
+        negativeSentimentWeight: 9,
+        hardshipWeight: 5,
+        noContactWeight: 3.5,
         twoWheelerOffset: -3,
-        statisticalWeight: 15,
+        statisticalWeight: 12,
     },
     channel_config: {
-        fieldRiskThreshold: 60,
+        fieldRiskThreshold: 58,
         fieldDpdThreshold: 45,
         softTouchOnHardship: true,
     },
@@ -33,6 +33,16 @@ export const DEFAULT_CONFIG = {
     escalation_config: {
         brokenPtpThreshold: 2,
         disputeSlaHours: 48,
+        promiseGraceDays: 2,
+    },
+    economics_config: {
+        agentMonthlyCostInr: 32000,
+        travelPerVisitInr: 140,
+        callCostInr: 12,
+        smsCostInr: 0.25,
+        whatsappCostInr: 0.85,
+        emailCostInr: 0.05,
+        platformOverheadPerCaseInr: 45,
     },
     retention_config: {
         retentionMonths: 24,
@@ -98,6 +108,10 @@ export function runMigrations(db) {
       payment_history_json TEXT NOT NULL DEFAULT '[]',
       risk_score INTEGER NOT NULL DEFAULT 0,
       risk_reasons_json TEXT NOT NULL DEFAULT '[]',
+      priority_score REAL NOT NULL DEFAULT 0,
+      overdue_amount REAL NOT NULL DEFAULT 0,
+      statistical_prob REAL NOT NULL DEFAULT 0.5,
+      next_best_action_json TEXT NOT NULL DEFAULT '{}',
       channel TEXT NOT NULL CHECK(channel IN ('FIELD','DIGITAL','ASSISTED_RESTRUCTURE')),
       channel_reason TEXT NOT NULL DEFAULT '',
       hardship_flag INTEGER NOT NULL DEFAULT 0,
@@ -297,7 +311,44 @@ export function runMigrations(db) {
       response_json TEXT NOT NULL,
       created_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS short_links (
+      code TEXT PRIMARY KEY,
+      payment_token TEXT NOT NULL,
+      case_id TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_short_links_case ON short_links(case_id);
+
+    CREATE TABLE IF NOT EXISTS nba_overrides (
+      id TEXT PRIMARY KEY,
+      case_id TEXT NOT NULL,
+      recommended_action TEXT NOT NULL,
+      chosen_action TEXT NOT NULL,
+      decision TEXT NOT NULL CHECK(decision IN ('ACCEPTED','OVERRIDDEN')),
+      reason TEXT NOT NULL DEFAULT '',
+      actor_id TEXT NOT NULL,
+      actor_role TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_nba_overrides_case ON nba_overrides(case_id, created_at DESC);
   `);
+    // Idempotent column migrations for existing databases
+    const cols = db.prepare('PRAGMA table_info(cases)').all().map((c) => c.name);
+    if (!cols.includes('priority_score')) {
+        db.exec('ALTER TABLE cases ADD COLUMN priority_score REAL NOT NULL DEFAULT 0;');
+    }
+    if (!cols.includes('overdue_amount')) {
+        db.exec('ALTER TABLE cases ADD COLUMN overdue_amount REAL NOT NULL DEFAULT 0;');
+    }
+    if (!cols.includes('statistical_prob')) {
+        db.exec('ALTER TABLE cases ADD COLUMN statistical_prob REAL NOT NULL DEFAULT 0.5;');
+    }
+    if (!cols.includes('next_best_action_json')) {
+        db.exec("ALTER TABLE cases ADD COLUMN next_best_action_json TEXT NOT NULL DEFAULT '{}';");
+    }
+    db.exec('CREATE INDEX IF NOT EXISTS idx_cases_priority ON cases(priority_score DESC, risk_score DESC);');
     const upsertConfig = db.prepare(`
     INSERT OR IGNORE INTO system_config (key, value_json, updated_at, updated_by)
     VALUES (?, ?, ?, 'system')

@@ -3,11 +3,15 @@ import { v4 as uuidv4 } from 'uuid';
 import { z } from 'zod';
 import { getDb } from '../db/connection.js';
 import { getConfigValue } from '../db/migrations.js';
-import { assertCaseInScope, authenticate, buildCaseScopeSql, } from '../middleware/auth.js';
+import { assertCaseInScope, authenticate, buildCaseScopeSql, requireRole, } from '../middleware/auth.js';
 import { withIdempotency } from '../middleware/idempotency.js';
-import { logAudit } from '../services/auditService.js';
+import { classifySentimentLabel } from '../adapters/insightExtractor.js';
+import { logAudit, verifyAuditChain } from '../services/auditService.js';
 import { checkAndLogCompliance } from '../services/complianceEngine.js';
 import { decryptField, maskAccountNo, maskAddress, maskPhone, } from '../services/cryptoService.js';
+import { generateCaseDossierPdf } from '../services/dossierService.js';
+import { buildAgentDayRoute } from '../services/routePlannerService.js';
+import { computeOverdueAmount } from '../services/scoringService.js';
 import { broadcastEvent } from '../services/sseService.js';
 import { recalculateCaseScoreAndChannel } from './settings.js';
 const router = Router();
@@ -25,6 +29,12 @@ export function haversineMeters(lat1, lon1, lat2, lon2) {
     return Math.round(R * c);
 }
 export function formatMaskedCase(row) {
+    const overdueAmount = row.overdue_amount > 0
+        ? row.overdue_amount
+        : computeOverdueAmount(row.emi_amount, row.missed_emi_count, row.outstanding_amount);
+    const sentimentLabel = row.latest_sentiment !== null && row.latest_sentiment !== undefined
+        ? classifySentimentLabel(row.latest_sentiment)
+        : null;
     return {
         id: row.id,
         accountNoMasked: maskAccountNo(row.account_last4),
@@ -42,6 +52,7 @@ export function formatMaskedCase(row) {
         loanType: row.loan_type,
         emiAmount: row.emi_amount,
         missedEmiCount: row.missed_emi_count,
+        overdueAmount: row.status === 'PAID' ? 0 : overdueAmount,
         outstandingAmount: row.outstanding_amount,
         originalOutstanding: row.original_outstanding,
         dpd: row.dpd,
@@ -58,12 +69,16 @@ export function formatMaskedCase(row) {
         paymentHistory: JSON.parse(row.payment_history_json || '[]'),
         riskScore: row.risk_score,
         riskReasons: JSON.parse(row.risk_reasons_json || '[]'),
+        priorityScore: row.priority_score ?? row.risk_score,
+        statisticalProb: row.statistical_prob ?? 0.5,
+        nextBestAction: JSON.parse(row.next_best_action_json || '{}'),
         channel: row.channel,
         channelReason: row.channel_reason,
         hardshipFlag: Boolean(row.hardship_flag),
         brokenPtpCount: row.broken_ptp_count,
         noContactCount: row.no_contact_count,
         latestSentiment: row.latest_sentiment,
+        sentimentLabel,
         assignedAgentId: row.assigned_agent_id,
         assignedAgentName: row.agent_name || null,
         disputeReason: row.dispute_reason,
@@ -122,12 +137,18 @@ router.get('/', authenticate, (req, res) => {
         params.push(q, q, q, q, q);
     }
     const whereSql = conditions.join(' AND ');
-    const sortKey = String(req.query.sort || 'risk_desc');
-    const orderSql = sortKey === 'dpd_desc'
-        ? 'c.dpd DESC, c.risk_score DESC'
-        : sortKey === 'amount_desc'
-            ? 'c.outstanding_amount DESC, c.risk_score DESC'
-            : "CASE WHEN c.status = 'PAID' THEN 1 ELSE 0 END ASC, c.risk_score DESC, c.dpd DESC";
+    const sortKey = String(req.query.sort || 'priority_desc');
+    const orderSql = sortKey === 'risk_desc'
+        ? "CASE WHEN c.status = 'PAID' THEN 1 ELSE 0 END ASC, c.risk_score DESC, c.priority_score DESC"
+        : sortKey === 'dpd_desc'
+            ? 'c.dpd DESC, c.priority_score DESC'
+            : sortKey === 'overdue_desc'
+                ? 'c.overdue_amount DESC, c.priority_score DESC'
+                : sortKey === 'amount_desc'
+                    ? 'c.outstanding_amount DESC, c.priority_score DESC'
+                    : sortKey === 'updated_desc'
+                        ? 'c.updated_at DESC'
+                        : "CASE WHEN c.status IN ('PAID','DISPUTED') THEN 1 ELSE 0 END ASC, c.priority_score DESC, c.risk_score DESC, c.dpd DESC";
     const totalRow = db
         .prepare(`SELECT COUNT(*) as total FROM cases c WHERE ${whereSql}`)
         .get(...params);
@@ -148,6 +169,25 @@ router.get('/', authenticate, (req, res) => {
             totalPages: Math.max(1, Math.ceil(totalRow.total / limit)),
         },
     });
+});
+router.get('/agent/route', authenticate, (req, res) => {
+    const db = getDb();
+    const scope = buildCaseScopeSql(req.user, 'c');
+    const startLat = req.query.lat !== undefined ? Number(req.query.lat) : undefined;
+    const startLng = req.query.lng !== undefined ? Number(req.query.lng) : undefined;
+    const maxStops = req.query.maxStops ? Math.min(20, Math.max(3, Number(req.query.maxStops))) : 10;
+    const rows = db
+        .prepare(`SELECT c.* FROM cases c
+       WHERE (${scope.sql}) AND c.status IN ('OVERDUE', 'ESCALATED', 'PROMISED') AND c.hardship_flag = 0
+       ORDER BY c.priority_score DESC, c.risk_score DESC
+       LIMIT 60`)
+        .all(...scope.params);
+    const plan = buildAgentDayRoute(rows, {
+        startLat: Number.isFinite(startLat) ? startLat : undefined,
+        startLng: Number.isFinite(startLng) ? startLng : undefined,
+        maxStops,
+    });
+    res.json(plan);
 });
 router.get('/:id', authenticate, (req, res) => {
     const db = getDb();
@@ -198,7 +238,76 @@ router.get('/:id', authenticate, (req, res) => {
         visits,
         nudges,
         timeline,
+        nbaDecisions: db
+            .prepare('SELECT * FROM nba_overrides WHERE case_id = ? ORDER BY created_at DESC LIMIT 10')
+            .all(caseId),
     });
+});
+const nbaDecisionSchema = z.object({
+    decision: z.enum(['ACCEPTED', 'OVERRIDDEN']),
+    chosenAction: z.string().min(2).max(200),
+    reason: z.string().max(400).default(''),
+});
+router.post('/:id/nba-decision', authenticate, requireRole('L2_MANAGER', 'L1_MANAGER', 'EXECUTIVE'), (req, res) => {
+    const parsed = nbaDecisionSchema.safeParse(req.body);
+    if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.message });
+        return;
+    }
+    const db = getDb();
+    const caseId = String(req.params.id);
+    if (!assertCaseInScope(db, req, res, caseId))
+        return;
+    const caseRow = db.prepare('SELECT next_best_action_json FROM cases WHERE id = ?').get(caseId);
+    if (!caseRow) {
+        res.status(404).json({ error: 'Case not found' });
+        return;
+    }
+    const nba = JSON.parse(caseRow.next_best_action_json || '{}');
+    const recommendedAction = nba.action || 'Recommended Action';
+    const nowIso = new Date().toISOString();
+    const id = uuidv4();
+    db.prepare(`INSERT INTO nba_overrides (id, case_id, recommended_action, chosen_action, decision, reason, actor_id, actor_role, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, caseId, recommendedAction, parsed.data.chosenAction, parsed.data.decision, parsed.data.reason, req.user.id, req.user.role, nowIso);
+    db.prepare(`INSERT INTO case_events (id, case_id, event_type, actor_id, summary, metadata_json, created_at)
+       VALUES (?, ?, 'NBA_DECISION', ?, ?, ?, ?)`).run(uuidv4(), caseId, req.user.id, `NBA ${parsed.data.decision}: ${parsed.data.chosenAction}${parsed.data.reason ? ` (${parsed.data.reason})` : ''}`, JSON.stringify({ recommendedAction, ...parsed.data }), nowIso);
+    logAudit(db, {
+        actorId: req.user.id,
+        actorRole: req.user.role,
+        action: `NBA_${parsed.data.decision}`,
+        entityType: 'case',
+        entityId: caseId,
+        before: { recommendedAction },
+        after: parsed.data,
+        ipAddress: req.ip,
+        userAgent: req.get('user-agent') || undefined,
+    });
+    res.status(201).json({ ok: true, id, ...parsed.data, recommendedAction, createdAt: nowIso });
+});
+router.get('/:id/dossier.pdf', authenticate, async (req, res) => {
+    const db = getDb();
+    const caseId = String(req.params.id);
+    if (!assertCaseInScope(db, req, res, caseId))
+        return;
+    try {
+        const pdfBuffer = await generateCaseDossierPdf(db, caseId);
+        logAudit(db, {
+            actorId: req.user.id,
+            actorRole: req.user.role,
+            action: 'CASE_DOSSIER_EXPORTED',
+            entityType: 'case',
+            entityId: caseId,
+            after: { format: 'PDF', bytes: pdfBuffer.length },
+            ipAddress: req.ip,
+            userAgent: req.get('user-agent') || undefined,
+        });
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Disposition', `attachment; filename="RecoverIQ_Dossier_${caseId}.pdf"`);
+        res.send(pdfBuffer);
+    }
+    catch (err) {
+        res.status(404).json({ error: err.message });
+    }
 });
 router.get('/:id/timeline', authenticate, (req, res) => {
     const db = getDb();
@@ -213,6 +322,30 @@ router.get('/:id/timeline', authenticate, (req, res) => {
        ORDER BY ce.created_at DESC`)
         .all(caseId);
     res.json({ timeline: events });
+});
+router.get('/:id/audit', authenticate, (req, res) => {
+    const db = getDb();
+    const caseId = String(req.params.id);
+    if (!assertCaseInScope(db, req, res, caseId))
+        return;
+    const entries = db
+        .prepare(`SELECT a.*, u.name as actor_name
+       FROM audit_logs a
+       LEFT JOIN users u ON u.id = a.actor_id
+       WHERE a.entity_id = ? OR a.after_json LIKE ?
+       ORDER BY a.seq_no DESC
+       LIMIT 100`)
+        .all(caseId, `%${caseId}%`);
+    const verification = verifyAuditChain(db);
+    res.json({
+        entries,
+        verification: {
+            valid: verification.valid,
+            totalChecked: verification.totalChecked,
+            durationMs: verification.durationMs,
+            firstTamperedSeq: verification.firstTamperedSeq,
+        },
+    });
 });
 router.post('/:id/unmask', authenticate, (req, res) => {
     const db = getDb();
@@ -267,6 +400,16 @@ router.post('/:id/calls', authenticate, withIdempotency, (req, res) => {
         simulatedHour: parsed.data.simulatedHour,
     });
     if (!compliance.allowed) {
+        logAudit(db, {
+            actorId: req.user.id,
+            actorRole: req.user.role,
+            action: 'COMPLIANCE_VISIT_BLOCKED',
+            entityType: 'case',
+            entityId: caseId,
+            after: { ruleCode: compliance.ruleCode, reason: compliance.reason },
+            ipAddress: req.ip,
+            userAgent: req.get('user-agent') || undefined,
+        });
         res.status(422).json({
             error: compliance.reason,
             ruleCode: compliance.ruleCode,
@@ -320,6 +463,16 @@ router.post('/:id/visits', authenticate, withIdempotency, (req, res) => {
         simulatedHour: parsed.data.simulatedHour,
     });
     if (!compliance.allowed) {
+        logAudit(db, {
+            actorId: req.user.id,
+            actorRole: req.user.role,
+            action: 'COMPLIANCE_VISIT_BLOCKED',
+            entityType: 'case',
+            entityId: caseId,
+            after: { ruleCode: compliance.ruleCode, reason: compliance.reason },
+            ipAddress: req.ip,
+            userAgent: req.get('user-agent') || undefined,
+        });
         res.status(422).json({
             error: compliance.reason,
             ruleCode: compliance.ruleCode,

@@ -59,16 +59,17 @@ export function logAudit(db, input) {
     return write();
 }
 export function verifyAuditChain(db) {
-    const rows = db
-        .prepare('SELECT * FROM audit_logs ORDER BY seq_no ASC')
-        .all();
+    const start = performance.now();
+    const stmt = db.prepare('SELECT * FROM audit_logs ORDER BY seq_no ASC');
     let expectedPrev = GENESIS_HASH;
-    for (let i = 0; i < rows.length; i++) {
-        const row = rows[i];
+    let checked = 0;
+    for (const row of stmt.iterate()) {
+        checked++;
         if (row.prev_hash !== expectedPrev) {
             return {
                 valid: false,
-                totalChecked: i + 1,
+                totalChecked: checked,
+                durationMs: Math.max(1, Math.round(performance.now() - start)),
                 firstTamperedSeq: row.seq_no,
                 firstTamperedId: row.id,
                 reason: 'Broken prev_hash link in chain',
@@ -94,7 +95,8 @@ export function verifyAuditChain(db) {
         if (recomputed !== row.entry_hash) {
             return {
                 valid: false,
-                totalChecked: i + 1,
+                totalChecked: checked,
+                durationMs: Math.max(1, Math.round(performance.now() - start)),
                 firstTamperedSeq: row.seq_no,
                 firstTamperedId: row.id,
                 reason: 'Payload hash mismatch (row modified after append)',
@@ -106,7 +108,8 @@ export function verifyAuditChain(db) {
     }
     return {
         valid: true,
-        totalChecked: rows.length,
+        totalChecked: checked,
+        durationMs: Math.max(1, Math.round(performance.now() - start)),
         firstTamperedSeq: null,
         firstTamperedId: null,
         reason: null,

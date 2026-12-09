@@ -3,6 +3,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { z } from 'zod';
 import { paymentGateway } from '../adapters/paymentGateway.js';
 import { getDb } from '../db/connection.js';
+import { getConfigValue } from '../db/migrations.js';
 import {
   assertCaseInScope,
   authenticate,
@@ -11,9 +12,12 @@ import {
 } from '../middleware/auth.js';
 import { withIdempotency } from '../middleware/idempotency.js';
 import { logAudit } from '../services/auditService.js';
+import { getSimulatedDateStr } from '../services/clockService.js';
+import { createShortLink, resolvePublicBaseUrl } from '../services/linkService.js';
 import { assertCaseTransition } from '../services/paymentStateMachine.js';
+import { computeOverdueAmount } from '../services/scoringService.js';
 import { broadcastEvent } from '../services/sseService.js';
-import type { CaseRow } from '../types/index.js';
+import type { CaseRow, EscalationConfig } from '../types/index.js';
 import { recalculateCaseScoreAndChannel } from './settings.js';
 
 const router = Router();
@@ -149,10 +153,31 @@ export function processVerifiedWebhook(
         caseRow.id
       );
 
-      // Mark any active promises as KEPT
-      db.prepare(
-        "UPDATE promises SET status = 'KEPT', resolved_at = ? WHERE case_id = ? AND status = 'ACTIVE'"
-      ).run(nowIso, caseRow.id);
+      // Resolve ACTIVE promises using configured grace days + promised_amount check
+      const escCfg = getConfigValue<EscalationConfig>(db, 'escalation_config');
+      const graceDays = Math.max(0, Number(escCfg.promiseGraceDays ?? 2));
+      const simDateStr = getSimulatedDateStr(db);
+      const activePromises = db
+        .prepare("SELECT id, promised_amount, promised_date FROM promises WHERE case_id = ? AND status = 'ACTIVE'")
+        .all(caseRow.id) as Array<{ id: string; promised_amount: number; promised_date: string }>;
+
+      for (const pr of activePromises) {
+        const duePlusGrace = new Date(`${pr.promised_date}T00:00:00.000Z`);
+        duePlusGrace.setUTCDate(duePlusGrace.getUTCDate() + graceDays);
+        const deadlineStr = duePlusGrace.toISOString().slice(0, 10);
+        const amountMet = attempt.amount >= pr.promised_amount || settlesFull;
+        if (amountMet && simDateStr <= deadlineStr) {
+          db.prepare("UPDATE promises SET status = 'KEPT', resolved_at = ? WHERE id = ?").run(
+            nowIso,
+            pr.id
+          );
+        } else if (simDateStr > deadlineStr) {
+          db.prepare("UPDATE promises SET status = 'BROKEN', resolved_at = ? WHERE id = ?").run(
+            nowIso,
+            pr.id
+          );
+        }
+      }
 
       db.prepare(
         `INSERT INTO case_events (id, case_id, event_type, actor_id, summary, metadata_json, created_at)
@@ -318,10 +343,31 @@ router.post(
       userAgent: req.get('user-agent') || undefined,
     });
 
+    const shortCode = createShortLink(db, { paymentToken: order.token, caseId });
     const attempt = db.prepare('SELECT * FROM payment_attempts WHERE id = ?').get(attemptId);
-    res.status(201).json({ ok: true, attempt, checkoutUrl: `/pay/${order.token}` });
+    res.status(201).json({
+      ok: true,
+      attempt,
+      shortCode,
+      checkoutUrl: `${resolvePublicBaseUrl(req)}/p/${shortCode}`,
+    });
   }
 );
+
+// Resolve short link /p/:code -> payment_token + caseId
+router.get('/portal/resolve/:code', (req, res) => {
+  const db = getDb();
+  const row = db
+    .prepare('SELECT code, payment_token, case_id, expires_at FROM short_links WHERE code = ?')
+    .get(String(req.params.code)) as
+    | { code: string; payment_token: string; case_id: string; expires_at: string }
+    | undefined;
+  if (!row) {
+    res.status(404).json({ error: 'Payment short link not found or expired' });
+    return;
+  }
+  res.json(row);
+});
 
 // Public mock Razorpay checkout inspection
 router.get('/gateway/checkout/:token', (req, res) => {
@@ -337,13 +383,18 @@ router.get('/gateway/checkout/:token', (req, res) => {
     .prepare('SELECT * FROM payment_attempts WHERE gateway_order_id = ?')
     .get(verified.orderId) as Record<string, unknown> | undefined;
   const c = db
-    .prepare('SELECT id, borrower_name, account_last4, city, state, outstanding_amount, status FROM cases WHERE id = ?')
-    .get(verified.caseId) as Record<string, unknown> | undefined;
+    .prepare('SELECT id, borrower_name, account_last4, city, state, emi_amount, missed_emi_count, overdue_amount, outstanding_amount, status FROM cases WHERE id = ?')
+    .get(verified.caseId) as (Record<string, unknown> & { emi_amount: number; missed_emi_count: number; overdue_amount: number; outstanding_amount: number }) | undefined;
 
   if (!attempt || !c) {
     res.status(404).json({ error: 'Payment order not found' });
     return;
   }
+
+  const overdueNow =
+    Number(c.overdue_amount) > 0
+      ? Number(c.overdue_amount)
+      : computeOverdueAmount(c.emi_amount, c.missed_emi_count, c.outstanding_amount);
 
   res.json({
     order: attempt,
@@ -352,6 +403,8 @@ router.get('/gateway/checkout/:token', (req, res) => {
       accountLast4: c.account_last4,
       city: c.city,
       state: c.state,
+      overdueAmount: overdueNow,
+      outstandingAmount: c.outstanding_amount,
       caseStatus: c.status,
     },
   });

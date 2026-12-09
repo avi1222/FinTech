@@ -15,6 +15,8 @@ export const config = {
     gatewayWebhookSecret: process.env.GATEWAY_WEBHOOK_SECRET || 'recoveriq-razorpay-mock-webhook-secret',
     paymentLinkSecret: process.env.PAYMENT_LINK_SECRET || 'recoveriq-payment-link-hmac-secret',
     clientOrigin: process.env.CLIENT_ORIGIN || 'http://localhost:5173',
+    publicBaseUrl: (process.env.PUBLIC_BASE_URL || process.env.PUBLIC_URL || '').replace(/\/$/, ''),
+    keepAliveUrl: process.env.KEEP_ALIVE_URL || '',
     llmApiUrl: process.env.LLM_API_URL || '',
     llmApiKey: process.env.LLM_API_KEY || '',
     llmModel: process.env.LLM_MODEL || '',

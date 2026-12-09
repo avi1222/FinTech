@@ -87,7 +87,7 @@ export function LoginPage() {
         <div className="lg:col-span-5 bg-white dark:bg-[#111C2B] border border-slate-200 dark:border-[#223247] rounded-2xl p-6 shadow-sm">
           <div className="flex items-center gap-2 text-xs font-semibold text-[#0D7A5F] dark:text-[#22B08B] mb-2">
             <ShieldCheck className="w-4 h-4" />
-            <span>RBI Fair Practices Compliant · Synthetic Demo Dataset</span>
+            <span>Aligned with RBI fair-practice principles (rules configurable, simulated) · Synthetic Demo Dataset</span>
           </div>
           <h1 className="text-2xl font-bold text-[#0F2942] dark:text-white">
             Sign in to RecoverIQ

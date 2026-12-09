@@ -25,8 +25,10 @@ export interface SweepSummary {
  */
 export function runPromiseAndSlaSweep(db: Database.Database, actorId = 'scheduler'): SweepSummary {
   const escCfg = getConfigValue<EscalationConfig>(db, 'escalation_config');
+  const graceDays = Math.max(0, Number(escCfg.promiseGraceDays ?? 2));
   const simNow = getSimulatedNow(db);
   const simDateStr = getSimulatedDateStr(db);
+  const cutoffDate = new Date(simNow.getTime() - graceDays * 86400_000).toISOString().slice(0, 10);
   const simIso = simNow.toISOString();
 
   const overduePromises = db
@@ -36,7 +38,7 @@ export function runPromiseAndSlaSweep(db: Database.Database, actorId = 'schedule
        JOIN cases c ON c.id = p.case_id
        WHERE p.status = 'ACTIVE' AND p.promised_date < ?`
     )
-    .all(simDateStr) as Array<{
+    .all(cutoffDate) as Array<{
     id: string;
     case_id: string;
     agent_id: string;

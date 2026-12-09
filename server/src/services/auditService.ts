@@ -116,6 +116,7 @@ export function logAudit(db: Database.Database, input: AuditLogInput): AuditRow 
 export interface AuditVerifyResult {
   valid: boolean;
   totalChecked: number;
+  durationMs: number;
   firstTamperedSeq: number | null;
   firstTamperedId: string | null;
   reason: string | null;
@@ -124,17 +125,18 @@ export interface AuditVerifyResult {
 }
 
 export function verifyAuditChain(db: Database.Database): AuditVerifyResult {
-  const rows = db
-    .prepare('SELECT * FROM audit_logs ORDER BY seq_no ASC')
-    .all() as AuditRow[];
+  const start = performance.now();
+  const stmt = db.prepare('SELECT * FROM audit_logs ORDER BY seq_no ASC');
 
   let expectedPrev = GENESIS_HASH;
-  for (let i = 0; i < rows.length; i++) {
-    const row = rows[i];
+  let checked = 0;
+  for (const row of stmt.iterate() as IterableIterator<AuditRow>) {
+    checked++;
     if (row.prev_hash !== expectedPrev) {
       return {
         valid: false,
-        totalChecked: i + 1,
+        totalChecked: checked,
+        durationMs: Math.max(1, Math.round(performance.now() - start)),
         firstTamperedSeq: row.seq_no,
         firstTamperedId: row.id,
         reason: 'Broken prev_hash link in chain',
@@ -160,7 +162,8 @@ export function verifyAuditChain(db: Database.Database): AuditVerifyResult {
     if (recomputed !== row.entry_hash) {
       return {
         valid: false,
-        totalChecked: i + 1,
+        totalChecked: checked,
+        durationMs: Math.max(1, Math.round(performance.now() - start)),
         firstTamperedSeq: row.seq_no,
         firstTamperedId: row.id,
         reason: 'Payload hash mismatch (row modified after append)',
@@ -173,7 +176,8 @@ export function verifyAuditChain(db: Database.Database): AuditVerifyResult {
 
   return {
     valid: true,
-    totalChecked: rows.length,
+    totalChecked: checked,
+    durationMs: Math.max(1, Math.round(performance.now() - start)),
     firstTamperedSeq: null,
     firstTamperedId: null,
     reason: null,

@@ -11,14 +11,23 @@ export type ReasonCategory =
   | 'FORGOT'
   | 'COOPERATIVE_COMMITMENT';
 
+export type SentimentLabel = 'POSITIVE' | 'NEUTRAL' | 'NEGATIVE';
+
 export interface ExtractedInsight {
   reasonCategory: ReasonCategory;
   promisedDate: string | null;
   sentiment: number; // -1 to +1
+  sentimentLabel: SentimentLabel;
   hardshipFlag: boolean;
   confidence: number; // 0 to 1
   matchedPhrases: string[];
   extractorUsed: string;
+}
+
+export function classifySentimentLabel(score: number): SentimentLabel {
+  if (score > 0.2) return 'POSITIVE';
+  if (score < -0.2) return 'NEGATIVE';
+  return 'NEUTRAL';
 }
 
 export interface InsightExtractorAdapter {
@@ -50,6 +59,10 @@ const MULTILINGUAL_RULES: RuleEntry[] = [
       /नोकरी\s*(गेली|सुटली|नाही)/i,
       /काम\s*(गेले|बंद\s*आहे)/i,
       /\b(nokri\s*(geli|sutli|nahi)|kam\s*(gele|band))\b/i,
+      // Kannada, Gujarati, Tamil
+      /(ಕೆಲಸ\s*ಹೋಗಿದೆ|ಉದ್ಯೋಗ\s*ಇಲ್ಲ|ನೌಕರಿ\s*ಗಯಿ)/i,
+      /(નોકરી\s*ગઈ|કામ\s*બંધ|nokri\s*gayi)/i,
+      /(வேலை\s*போய்விட்டது|velai\s*illai)/i,
     ],
   },
   {
@@ -65,6 +78,10 @@ const MULTILINGUAL_RULES: RuleEntry[] = [
       // Marathi
       /(दवाखाना|दवाखान्याचा|उपचार|आजार|आजारी|ऑपरेशन|औषध)/i,
       /\b(davakhana|davakhanyacha|upchar|ajari|aajar|aushadh)\b/i,
+      // Kannada, Gujarati, Tamil
+      /(ಆಸ್ಪತ್ರೆ|ಚಿಕಿತ್ಸೆ|ಆರೋಗ್ಯ)/i,
+      /(હોસ્પિટલ|સારવાર|બીમાર|દવાખાનું)/i,
+      /(மருத்துவமனை|சிகிச்சை|உடல்நிலை)/i,
     ],
   },
   {
@@ -82,15 +99,16 @@ const MULTILINGUAL_RULES: RuleEntry[] = [
   },
   {
     reason: 'BUSINESS_SLOWDOWN',
-    sentiment: -0.35,
-    hardship: true,
-    weight: 8,
+    sentiment: -0.15,
+    hardship: false,
+    weight: 7,
     patterns: [
       /\b(business\s*(slow|down|loss)|shop\s*closed|low\s*sales|cash\s*crunch|slowdown|no\s*customers)\b/i,
       /(दुकान|व्यापार|धंधा|बिक्री\s*कम|मंदी|नुकसान)/i,
-      /\b(dukan|vyapar|dhandha|bikri\s*kam|mandi|nuksan|kammi)\b/i,
+      /\b(dukan|vyapar|dhandha|bikri\s*kam|mandi|nuksan|kammi|vyapara)\b/i,
       /(व्यवसाय|धंदा|विक्री\s*कमी|मंदी)/i,
       /\b(vyavasay|dhanda|vikri\s*kami)\b/i,
+      /(ವ್ಯಾಪಾರ\s*ಕಡಿಮೆ|ધંધામાં\s*મંદી|வியாபாரம்\s*மந்தம்)/i,
     ],
   },
   {
@@ -216,14 +234,17 @@ export class MultilingualLexiconExtractor implements InsightExtractorAdapter {
     const promisedDate = extractPromisedDate(text, referenceDate);
 
     if (matches.length === 0) {
-      // Fallback heuristic based on whether a date/payment promise exists
-      const hasPositive = /(ok|yes|haan|ho|pay|paid|link|bhar|de)/i.test(text);
+      // Fallback heuristic based on whether a date/payment promise exists (supports neutral -0.2..+0.2)
+      const hasPositive = /(ok|yes|haan|ho|pay|paid|link|bhar|de|kattuthene|cheppandi|bhari)/i.test(text);
+      const hasNeutralCue = /(check|confirm|wait|later|evening|monday|friday|week|sanje)/i.test(text);
+      const sentiment = hasPositive ? 0.3 : hasNeutralCue ? 0.0 : -0.1;
       return {
         reasonCategory: hasPositive ? 'COOPERATIVE_COMMITMENT' : 'BUSINESS_SLOWDOWN',
         promisedDate,
-        sentiment: hasPositive ? 0.25 : -0.15,
+        sentiment,
+        sentimentLabel: classifySentimentLabel(sentiment),
         hardshipFlag: false,
-        confidence: 0.58,
+        confidence: 0.6,
         matchedPhrases: [],
         extractorUsed: this.name,
       };
@@ -234,15 +255,17 @@ export class MultilingualLexiconExtractor implements InsightExtractorAdapter {
     const primary = matches[0].rule;
 
     // Average sentiment across matched signals so "lost job + will pay next week" reflects nuance
-    const avgSentiment =
-      matches.reduce((s, m) => s + m.rule.sentiment, 0) / matches.length;
+    const avgSentiment = Number(
+      (matches.reduce((s, m) => s + m.rule.sentiment, 0) / matches.length).toFixed(2)
+    );
     const hardshipFlag = matches.some((m) => m.rule.hardship);
     const confidence = Math.min(0.95, Number((0.72 + matches.length * 0.08).toFixed(2)));
 
     return {
       reasonCategory: primary.reason,
       promisedDate,
-      sentiment: Number(avgSentiment.toFixed(2)),
+      sentiment: avgSentiment,
+      sentimentLabel: classifySentimentLabel(avgSentiment),
       hardshipFlag,
       confidence,
       matchedPhrases: matches.map((m) => m.phrase),
@@ -293,10 +316,12 @@ export class LlmInsightExtractor implements InsightExtractorAdapter {
       };
       const raw = data.choices?.[0]?.message?.content || '';
       const parsed = JSON.parse(raw);
+      const score = Number(parsed.sentiment ?? 0);
       return {
         reasonCategory: parsed.reasonCategory || 'COOPERATIVE_COMMITMENT',
         promisedDate: parsed.promisedDate || null,
-        sentiment: Number(parsed.sentiment ?? 0),
+        sentiment: score,
+        sentimentLabel: classifySentimentLabel(score),
         hardshipFlag: Boolean(parsed.hardshipFlag),
         confidence: Number(parsed.confidence ?? 0.85),
         matchedPhrases: ['llm-extracted'],

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Award, TrendingUp, CheckCircle2 } from 'lucide-react';
+import { Award, TrendingUp, CheckCircle2, Info } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
 import { formatINR } from '../../lib/format';
 import { SkeletonCard } from '../../components/ui/Skeleton';
@@ -12,8 +12,10 @@ interface LeaderboardRow {
   totalCases: number;
   paidCases: number;
   recoveredInr: number;
+  weeklyRecoveredInr: number;
   recoveryRate: number;
-  promiseKeptRate: number;
+  promiseKeptRate: number | null;
+  ptpSampleSize: number;
   complianceScore: number;
   compositeScore: number;
   streakDays: number;
@@ -23,13 +25,22 @@ interface LeaderboardRow {
 export function AgentProgressPage() {
   const [rows, setRows] = useState<LeaderboardRow[]>([]);
   const [me, setMe] = useState<LeaderboardRow | null>(null);
+  const [scopeDescription, setScopeDescription] = useState('');
+  const [compositeFormula, setCompositeFormula] = useState('');
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    apiFetch<{ leaderboard: LeaderboardRow[]; currentAgent: LeaderboardRow | null }>('/api/leaderboard')
+    apiFetch<{
+      leaderboard: LeaderboardRow[];
+      currentAgent: LeaderboardRow | null;
+      scopeDescription: string;
+      compositeFormula: string;
+    }>('/api/leaderboard')
       .then((res) => {
         setRows(res.leaderboard);
         setMe(res.currentAgent);
+        setScopeDescription(res.scopeDescription);
+        setCompositeFormula(res.compositeFormula);
       })
       .catch(() => undefined)
       .finally(() => setLoading(false));
@@ -44,7 +55,7 @@ export function AgentProgressPage() {
           Agent Progress & Team Ranking
         </h1>
         <p className="text-xs text-slate-500 dark:text-slate-400">
-          Ranked strictly by ethical recovery, promise-kept rate, and compliance — never call volume.
+          Visibility scope: <strong>{scopeDescription || 'Your team + state peers'}</strong> · Ranked ethically (never call volume).
         </p>
       </div>
 
@@ -58,29 +69,33 @@ export function AgentProgressPage() {
           </div>
           <div className="grid grid-cols-3 gap-2 text-center">
             <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#0B131E]">
-              <div className="text-[11px] text-slate-500">Recovered</div>
-              <div className="text-sm font-bold tabular-nums">{formatINR(me.recoveredInr)}</div>
+              <div className="text-[11px] text-slate-500">7d Recovered</div>
+              <div className="text-sm font-bold tabular-nums">{formatINR(me.weeklyRecoveredInr)}</div>
             </div>
             <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#0B131E]">
-              <div className="text-[11px] text-slate-500">Recovery %</div>
-              <div className="text-sm font-bold tabular-nums">{me.recoveryRate}%</div>
+              <div className="text-[11px] text-slate-500">PTP Kept</div>
+              <div className="text-sm font-bold tabular-nums">
+                {me.promiseKeptRate !== null ? `${me.promiseKeptRate}%` : 'Insufficient data'}
+              </div>
             </div>
             <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#0B131E]">
-              <div className="text-[11px] text-slate-500">Compliance</div>
+              <div className="text-[11px] text-slate-500">Policy Pass</div>
               <div className="text-sm font-bold tabular-nums">{me.complianceScore}%</div>
             </div>
           </div>
           <div>
             <div className="flex justify-between text-xs mb-1">
-              <span>Weekly Target Progress</span>
+              <span>Weekly Target (Last 7 Simulated Days)</span>
               <span className="font-semibold tabular-nums">
-                {formatINR(me.recoveredInr)} / {formatINR(me.weeklyTargetInr)}
+                {formatINR(me.weeklyRecoveredInr)} / {formatINR(me.weeklyTargetInr)}
               </span>
             </div>
             <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
               <div
                 className="h-full bg-[#0D7A5F]"
-                style={{ width: `${Math.min(100, (me.recoveredInr / Math.max(1, me.weeklyTargetInr)) * 100)}%` }}
+                style={{
+                  width: `${Math.min(100, (me.weeklyRecoveredInr / Math.max(1, me.weeklyTargetInr)) * 100)}%`,
+                }}
               />
             </div>
           </div>
@@ -88,10 +103,18 @@ export function AgentProgressPage() {
       )}
 
       <div className="bg-white dark:bg-[#111C2B] border border-slate-200 dark:border-[#223247] rounded-xl p-4 space-y-2.5">
-        <h2 className="text-sm font-bold text-[#0F2942] dark:text-white flex items-center gap-1.5">
-          <Award className="w-4 h-4 text-amber-500" /> Top Performers (Real DB Aggregates)
-        </h2>
-        {rows.slice(0, 10).map((r, i) => (
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-sm font-bold text-[#0F2942] dark:text-white flex items-center gap-1.5">
+            <Award className="w-4 h-4 text-amber-500" /> Team & Region Performers
+          </h2>
+          <span
+            title={compositeFormula}
+            className="text-[11px] text-slate-500 inline-flex items-center gap-1 cursor-help"
+          >
+            <Info className="w-3.5 h-3.5" /> Composite formula
+          </span>
+        </div>
+        {rows.slice(0, 12).map((r, i) => (
           <div
             key={r.agentId}
             className="flex items-center justify-between py-2 border-b last:border-b-0 border-slate-100 dark:border-[#223247] text-xs"
@@ -101,7 +124,8 @@ export function AgentProgressPage() {
                 #{i + 1} {r.name}
               </div>
               <div className="text-[11px] text-slate-500">
-                {r.city} · n={r.totalCases} cases · PTP kept {r.promiseKeptRate}%
+                {r.city} · n={r.totalCases} · PTP kept{' '}
+                {r.promiseKeptRate !== null ? `${r.promiseKeptRate}%` : 'Insufficient data'}
               </div>
             </div>
             <div className="text-right shrink-0">
@@ -109,7 +133,7 @@ export function AgentProgressPage() {
                 <TrendingUp className="w-3.5 h-3.5" /> {r.compositeScore}
               </div>
               <div className="text-[11px] text-slate-500 tabular-nums flex items-center gap-1 justify-end">
-                <CheckCircle2 className="w-3 h-3 text-emerald-600" /> {r.complianceScore}% comp
+                <CheckCircle2 className="w-3 h-3 text-emerald-600" /> {r.complianceScore}% pass
               </div>
             </div>
           </div>

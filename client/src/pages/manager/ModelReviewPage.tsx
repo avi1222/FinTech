@@ -18,6 +18,9 @@ interface Proposal {
     avgScoreDelta: number;
     channelShiftsToField: number;
     channelShiftsToDigital: number;
+    ptpKeptRatePct?: number | null;
+    ptpSampleSize?: number;
+    nbaOverrideCount?: number;
   };
   reviewedBy: string | null;
   reviewNote: string | null;
@@ -140,7 +143,7 @@ export function ModelReviewPage() {
               )}
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
               <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#0B131E]">
                 <div className="text-slate-500">Avg Risk Score Delta</div>
                 <div className="text-base font-bold tabular-nums">
@@ -158,6 +161,20 @@ export function ModelReviewPage() {
                 <div className="text-slate-500">Shifts to Digital Self-Cure</div>
                 <div className="text-base font-bold tabular-nums">
                   {p.impactSummary.channelShiftsToDigital} cases
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#0B131E]">
+                <div className="text-slate-500">Queried PTP Kept Rate</div>
+                <div className="text-base font-bold tabular-nums">
+                  {p.impactSummary.ptpKeptRatePct !== null && p.impactSummary.ptpKeptRatePct !== undefined
+                    ? `${p.impactSummary.ptpKeptRatePct}%`
+                    : 'Insufficient data'}
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#0B131E]">
+                <div className="text-slate-500">Manager NBA Overrides</div>
+                <div className="text-base font-bold tabular-nums">
+                  {p.impactSummary.nbaOverrideCount ?? 0}
                 </div>
               </div>
             </div>

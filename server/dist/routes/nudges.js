@@ -3,11 +3,12 @@ import { v4 as uuidv4 } from 'uuid';
 import { z } from 'zod';
 import { messagingAdapter } from '../adapters/messaging.js';
 import { paymentGateway } from '../adapters/paymentGateway.js';
-import { config } from '../config.js';
 import { getDb } from '../db/connection.js';
 import { assertCaseInScope, authenticate, buildCaseScopeSql, } from '../middleware/auth.js';
 import { logAudit } from '../services/auditService.js';
 import { checkAndLogCompliance } from '../services/complianceEngine.js';
+import { createShortLink, resolvePublicBaseUrl } from '../services/linkService.js';
+import { computeOverdueAmount } from '../services/scoringService.js';
 import { broadcastEvent } from '../services/sseService.js';
 const router = Router();
 const nudgeSchema = z.object({
@@ -19,16 +20,6 @@ const nudgeSchema = z.object({
         .default('PAYMENT_LINK'),
     simulatedHour: z.coerce.number().int().min(0).max(23).optional(),
 });
-function getPaymentBaseUrl(req) {
-    if (process.env.PUBLIC_URL)
-        return process.env.PUBLIC_URL.replace(/\/$/, '');
-    const host = req.get('host');
-    if (config.nodeEnv === 'production' && host) {
-        const proto = req.get('x-forwarded-proto') || req.protocol || 'https';
-        return `${proto}://${host}`;
-    }
-    return config.clientOrigin;
-}
 router.post('/preview', authenticate, (req, res) => {
     const parsed = nudgeSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -40,17 +31,22 @@ router.post('/preview', authenticate, (req, res) => {
         return;
     const caseRow = db.prepare('SELECT * FROM cases WHERE id = ?').get(parsed.data.caseId);
     const lang = (parsed.data.language || caseRow.language || 'en');
+    const overdueNow = caseRow.overdue_amount > 0
+        ? caseRow.overdue_amount
+        : computeOverdueAmount(caseRow.emi_amount, caseRow.missed_emi_count, caseRow.outstanding_amount);
     const order = paymentGateway.createOrder({
         caseId: caseRow.id,
-        amount: caseRow.emi_amount,
+        amount: overdueNow,
         borrowerName: caseRow.borrower_name,
         accountLast4: caseRow.account_last4,
     });
-    const paymentLink = `${getPaymentBaseUrl(req)}/pay/${order.token}`;
+    const baseUrl = resolvePublicBaseUrl(req);
+    const shortCode = createShortLink(db, { paymentToken: order.token, caseId: caseRow.id });
+    const paymentLink = `${baseUrl}/p/${shortCode}`;
     const rendered = messagingAdapter.renderTemplate({
         borrowerName: caseRow.borrower_name,
         accountLast4: caseRow.account_last4,
-        amountInr: caseRow.emi_amount,
+        amountInr: overdueNow,
         language: lang,
         templateCode: parsed.data.templateCode,
         paymentLink,
@@ -60,6 +56,8 @@ router.post('/preview', authenticate, (req, res) => {
         language: lang,
         templateCode: parsed.data.templateCode,
         paymentLink,
+        shortCode,
+        overdueNow,
         subject: rendered.subject,
         messageBody: rendered.body,
     });
@@ -102,17 +100,21 @@ router.post('/send', authenticate, (req, res) => {
         return;
     }
     const lang = (parsed.data.language || caseRow.language || 'en');
+    const overdueNow = caseRow.overdue_amount > 0
+        ? caseRow.overdue_amount
+        : computeOverdueAmount(caseRow.emi_amount, caseRow.missed_emi_count, caseRow.outstanding_amount);
     const order = paymentGateway.createOrder({
         caseId: caseRow.id,
-        amount: caseRow.emi_amount,
+        amount: overdueNow,
         borrowerName: caseRow.borrower_name,
         accountLast4: caseRow.account_last4,
     });
-    const paymentLink = `${getPaymentBaseUrl(req)}/pay/${order.token}`;
+    const shortCode = createShortLink(db, { paymentToken: order.token, caseId: caseRow.id });
+    const paymentLink = `${resolvePublicBaseUrl(req)}/p/${shortCode}`;
     const rendered = messagingAdapter.renderTemplate({
         borrowerName: caseRow.borrower_name,
         accountLast4: caseRow.account_last4,
-        amountInr: caseRow.emi_amount,
+        amountInr: overdueNow,
         language: lang,
         templateCode: templateCode,
         paymentLink,
@@ -121,7 +123,7 @@ router.post('/send', authenticate, (req, res) => {
     // Create a pending payment attempt so clicking the borrower link works seamlessly
     db.prepare(`INSERT INTO payment_attempts (
       id, case_id, agent_id, amount, channel, gateway_order_id, payment_token, idempotency_key, status, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, 'DIGITAL_UPI', ?, ?, ?, 'PENDING', ?, ?)`).run(uuidv4(), caseRow.id, req.user.id, caseRow.emi_amount, order.orderId, order.token, `nudge-pay-${order.orderId}`, nowIso, nowIso);
+    ) VALUES (?, ?, ?, ?, 'DIGITAL_UPI', ?, ?, ?, 'PENDING', ?, ?)`).run(uuidv4(), caseRow.id, req.user.id, overdueNow, order.orderId, order.token, `nudge-pay-${order.orderId}`, nowIso, nowIso);
     const delivery = messagingAdapter.send(channel, `XXXXXX${caseRow.phone_last4}`, rendered.body);
     const nudgeId = uuidv4();
     db.prepare(`INSERT INTO nudges (
@@ -151,6 +153,7 @@ router.post('/send', authenticate, (req, res) => {
             templateCode,
             messageBody: rendered.body,
             paymentLink,
+            shortCode,
             paymentToken: order.token,
             deliveryStatus: delivery.deliveryStatus,
             costInr: delivery.costInr,

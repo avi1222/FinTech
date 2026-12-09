@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import {
   Briefcase,
@@ -9,15 +9,32 @@ import {
   Moon,
   Sun,
   Award,
-  MapPin,
+  Cloud,
+  Navigation,
+  Download,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useOffline } from '../../context/OfflineContext';
 import { useTheme } from '../../context/ThemeContext';
 
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+}
+
 export function AgentMobileShell({ children }: { children: React.ReactNode }) {
   const { user, logout } = useAuth();
   const { theme, toggleTheme } = useTheme();
+  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+
+  useEffect(() => {
+    const handler = (e: Event) => {
+      e.preventDefault();
+      setInstallPrompt(e as BeforeInstallPromptEvent);
+    };
+    window.addEventListener('beforeinstallprompt', handler);
+    return () => window.removeEventListener('beforeinstallprompt', handler);
+  }, []);
   const {
     isOffline,
     simulatedOffline,
@@ -112,14 +129,34 @@ export function AgentMobileShell({ children }: { children: React.ReactNode }) {
       )}
 
       {/* Main Content */}
-      <main className="flex-1 max-w-xl w-full mx-auto px-3.5 py-4">{children}</main>
+      <main className="flex-1 max-w-xl w-full mx-auto px-3.5 py-4 space-y-3">
+        {installPrompt && (
+          <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-center justify-between gap-2">
+            <span>Install RecoverIQ Field PWA for offline use</span>
+            <button
+              onClick={async () => {
+                await installPrompt.prompt();
+                setInstallPrompt(null);
+              }}
+              className="px-2.5 py-1 rounded-lg bg-[#0D7A5F] text-white font-semibold inline-flex items-center gap-1"
+            >
+              <Download className="w-3 h-3" /> Install
+            </button>
+          </div>
+        )}
+        {children}
+      </main>
+
+      <footer className="max-w-xl w-full mx-auto px-4 pb-3 text-center text-[10px] text-slate-500">
+        Synthetic data / simulated gateway and messaging
+      </footer>
 
       {/* Thumb-friendly Bottom Navigation (360px safe) */}
       <nav className="fixed bottom-0 inset-x-0 z-30 bg-white dark:bg-[#111C2B] border-t border-slate-200 dark:border-[#223247] safe-area-inset-bottom">
-        <div className="max-w-xl mx-auto grid grid-cols-3 h-16">
+        <div className="max-w-xl mx-auto grid grid-cols-4 h-16">
           <Link
             to="/agent"
-            className={`flex flex-col items-center justify-center gap-1 text-xs font-semibold ${
+            className={`flex flex-col items-center justify-center gap-1 text-[11px] font-semibold ${
               location.pathname === '/agent' || location.pathname.startsWith('/agent/cases/')
                 ? 'text-[#0D7A5F] dark:text-[#22B08B]'
                 : 'text-slate-500 dark:text-slate-400'
@@ -129,19 +166,30 @@ export function AgentMobileShell({ children }: { children: React.ReactNode }) {
             <span>Worklist</span>
           </Link>
           <Link
+            to="/agent/route"
+            className={`flex flex-col items-center justify-center gap-1 text-[11px] font-semibold ${
+              location.pathname === '/agent/route'
+                ? 'text-[#0D7A5F] dark:text-[#22B08B]'
+                : 'text-slate-500 dark:text-slate-400'
+            }`}
+          >
+            <Navigation className="w-5 h-5" />
+            <span>Route</span>
+          </Link>
+          <Link
             to="/agent/checkins"
-            className={`flex flex-col items-center justify-center gap-1 text-xs font-semibold ${
+            className={`flex flex-col items-center justify-center gap-1 text-[11px] font-semibold ${
               location.pathname === '/agent/checkins'
                 ? 'text-[#0D7A5F] dark:text-[#22B08B]'
                 : 'text-slate-500 dark:text-slate-400'
             }`}
           >
-            <MapPin className="w-5 h-5" />
-            <span>Queue ({queuedActions.length})</span>
+            <Cloud className="w-5 h-5" />
+            <span>Sync ({queuedActions.length})</span>
           </Link>
           <Link
             to="/agent/progress"
-            className={`flex flex-col items-center justify-center gap-1 text-xs font-semibold ${
+            className={`flex flex-col items-center justify-center gap-1 text-[11px] font-semibold ${
               location.pathname === '/agent/progress'
                 ? 'text-[#0D7A5F] dark:text-[#22B08B]'
                 : 'text-slate-500 dark:text-slate-400'

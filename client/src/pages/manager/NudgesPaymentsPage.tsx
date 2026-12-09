@@ -24,11 +24,13 @@ export function NudgesPaymentsPage() {
   const [preview, setPreview] = useState<{
     messageBody: string;
     paymentLink: string;
+    shortCode?: string;
   } | null>(null);
   const [sendResult, setSendResult] = useState<{
     ok: boolean;
     text: string;
     paymentToken?: string;
+    shortCode?: string;
     ruleCode?: string;
   } | null>(null);
 
@@ -78,7 +80,7 @@ export function NudgesPaymentsPage() {
 
   useEffect(() => {
     if (!selectedCaseId) return;
-    apiFetch<{ messageBody: string; paymentLink: string }>('/api/nudges/preview', {
+    apiFetch<{ messageBody: string; paymentLink: string; shortCode?: string }>('/api/nudges/preview', {
       method: 'POST',
       body: JSON.stringify({ caseId: selectedCaseId, channel, language, templateCode }),
     })
@@ -91,7 +93,7 @@ export function NudgesPaymentsPage() {
     setSendResult(null);
     try {
       const res = await apiFetch<{
-        nudge: { deliveryStatus: string; paymentToken: string; costInr: number };
+        nudge: { deliveryStatus: string; paymentToken: string; shortCode?: string; costInr: number };
       }>('/api/nudges/send', {
         method: 'POST',
         body: JSON.stringify({
@@ -106,6 +108,7 @@ export function NudgesPaymentsPage() {
         ok: true,
         text: `Delivered via ${channel} (₹${res.nudge.costInr}) · Status: ${res.nudge.deliveryStatus}`,
         paymentToken: res.nudge.paymentToken,
+        shortCode: res.nudge.shortCode,
       });
       loadData();
     } catch (err) {
@@ -168,7 +171,7 @@ export function NudgesPaymentsPage() {
               >
                 {cases.map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.borrowerName} · {c.city} ({formatINR(c.emiAmount)})
+                    {c.borrowerName} · {c.city} (Overdue now: {formatINR(c.overdueAmount)})
                   </option>
                 ))}
               </select>
@@ -269,12 +272,12 @@ export function NudgesPaymentsPage() {
                   {sendResult.text}
                 </span>
               </div>
-              {sendResult.paymentToken && (
+              {(sendResult.shortCode || sendResult.paymentToken) && (
                 <Link
-                  to={`/pay/${sendResult.paymentToken}`}
+                  to={sendResult.shortCode ? `/p/${sendResult.shortCode}` : `/pay/${sendResult.paymentToken}`}
                   className="inline-flex items-center gap-1 font-bold underline"
                 >
-                  Open Borrower Checkout Link <ExternalLink className="w-3 h-3" />
+                  Open Borrower Portal Link <ExternalLink className="w-3 h-3" />
                 </Link>
               )}
             </div>

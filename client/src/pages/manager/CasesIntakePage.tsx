@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
-import { Upload, Download, Search, FileSpreadsheet, CheckCircle2, AlertTriangle } from 'lucide-react';
-import { apiFetch } from '../../lib/api';
+import { Link, useSearchParams } from 'react-router-dom';
+import { Upload, Download, Search, FileSpreadsheet, CheckCircle2, AlertTriangle, ArrowUpDown } from 'lucide-react';
+import { apiFetch, getStoredToken } from '../../lib/api';
 import { formatDateTime, formatINR } from '../../lib/format';
 import { ChannelBadge, RiskScorePill, StatusBadge } from '../../components/ui/Badge';
 import { SkeletonTable } from '../../components/ui/Skeleton';
@@ -20,15 +20,24 @@ interface IntakeReport {
 }
 
 export function CasesIntakePage() {
+  const [searchParams] = useSearchParams();
   const [cases, setCases] = useState<MaskedCase[]>([]);
   const [pagination, setPagination] = useState({ page: 1, total: 0, totalPages: 1 });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useState(() => searchParams.get('search') || '');
   const [status, setStatus] = useState('ALL');
   const [dpdBucket, setDpdBucket] = useState('ALL');
-  const [channel, setChannel] = useState('ALL');
+  const [channel, setChannel] = useState(() => searchParams.get('channel') || 'ALL');
+  const [sort, setSort] = useState('priority_desc');
+
+  useEffect(() => {
+    const qSearch = searchParams.get('search');
+    const qChannel = searchParams.get('channel');
+    if (qSearch !== null) setSearch(qSearch);
+    if (qChannel !== null) setChannel(qChannel);
+  }, [searchParams]);
 
   const [uploading, setUploading] = useState(false);
   const [intakeReport, setIntakeReport] = useState<IntakeReport | null>(null);
@@ -43,6 +52,7 @@ export function CasesIntakePage() {
         status,
         dpdBucket,
         channel,
+        sort,
       });
       if (search.trim()) params.set('search', search.trim());
       const res = await apiFetch<{
@@ -61,7 +71,7 @@ export function CasesIntakePage() {
   useEffect(() => {
     loadCases(1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [status, dpdBucket, channel]);
+  }, [status, dpdBucket, channel, sort]);
 
   const handleCsvUpload = async (file: File) => {
     setUploading(true);
@@ -83,7 +93,7 @@ export function CasesIntakePage() {
   };
 
   const handleDownloadSample = async () => {
-    const token = localStorage.getItem('recoveriq_token');
+    const token = getStoredToken();
     const res = await fetch('/api/intake/sample-csv', {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
@@ -104,7 +114,7 @@ export function CasesIntakePage() {
             Cases Queue & CSV Intake
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Role-scoped portfolio view · {pagination.total.toLocaleString('en-IN')} accounts · UNIQUE account deduplication enforced
+            Ranked by Priority (Risk × Value × Contactability × Policy) · {pagination.total.toLocaleString('en-IN')} accounts
           </p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
@@ -199,7 +209,7 @@ export function CasesIntakePage() {
       )}
 
       {/* Filters */}
-      <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+      <div className="grid grid-cols-1 sm:grid-cols-5 gap-2.5">
         <div className="relative">
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
           <input
@@ -245,6 +255,18 @@ export function CasesIntakePage() {
           <option value="DIGITAL">Digital Self-Cure</option>
           <option value="ASSISTED_RESTRUCTURE">Assisted / Restructure</option>
         </select>
+        <select
+          value={sort}
+          onChange={(e) => setSort(e.target.value)}
+          className="px-3 py-2 rounded-xl border border-slate-300 dark:border-[#223247] bg-white dark:bg-[#111C2B] text-xs font-semibold"
+        >
+          <option value="priority_desc">Sort: Priority Rank</option>
+          <option value="risk_desc">Sort: Risk Score</option>
+          <option value="overdue_desc">Sort: Overdue Now</option>
+          <option value="amount_desc">Sort: Total Outstanding</option>
+          <option value="dpd_desc">Sort: DPD</option>
+          <option value="updated_desc">Sort: Recently Updated</option>
+        </select>
       </div>
 
       {error && <ErrorBanner message={error} onRetry={() => loadCases(1)} />}
@@ -257,60 +279,109 @@ export function CasesIntakePage() {
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-50 dark:bg-[#0B131E] border-b border-slate-200 dark:border-[#223247]">
                 <tr>
-                  <th className="py-3 px-4 font-semibold">Borrower / Account</th>
-                  <th className="py-3 px-4 font-semibold">City / Pin</th>
-                  <th className="py-3 px-4 font-semibold text-right">Outstanding</th>
-                  <th className="py-3 px-4 font-semibold text-right">DPD</th>
-                  <th className="py-3 px-4 font-semibold text-center">Risk Score & Reasons</th>
-                  <th className="py-3 px-4 font-semibold">Channel</th>
-                  <th className="py-3 px-4 font-semibold">Status</th>
-                  <th className="py-3 px-4 font-semibold">Updated</th>
+                  <th className="py-3 px-3 font-semibold">
+                    <button onClick={() => setSort('priority_desc')} className="inline-flex items-center gap-1 hover:underline">
+                      Priority <ArrowUpDown className="w-3 h-3" />
+                    </button>
+                  </th>
+                  <th className="py-3 px-3 font-semibold">Borrower / Account</th>
+                  <th className="py-3 px-3 font-semibold">City / Pin</th>
+                  <th className="py-3 px-3 font-semibold text-right">
+                    <button onClick={() => setSort('overdue_desc')} className="inline-flex items-center gap-1 hover:underline">
+                      Overdue Now <ArrowUpDown className="w-3 h-3" />
+                    </button>
+                  </th>
+                  <th className="py-3 px-3 font-semibold text-right">
+                    <button onClick={() => setSort('dpd_desc')} className="inline-flex items-center gap-1 hover:underline">
+                      DPD <ArrowUpDown className="w-3 h-3" />
+                    </button>
+                  </th>
+                  <th className="py-3 px-3 font-semibold">
+                    <button onClick={() => setSort('risk_desc')} className="inline-flex items-center gap-1 hover:underline">
+                      Risk & Top 3 Reasons <ArrowUpDown className="w-3 h-3" />
+                    </button>
+                  </th>
+                  <th className="py-3 px-3 font-semibold">Next Best Action</th>
+                  <th className="py-3 px-3 font-semibold">Channel / Status</th>
+                  <th className="py-3 px-3 font-semibold">
+                    <button onClick={() => setSort('updated_desc')} className="inline-flex items-center gap-1 hover:underline">
+                      Updated <ArrowUpDown className="w-3 h-3" />
+                    </button>
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-[#223247]">
-                {cases.map((c) => (
-                  <tr key={c.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
-                    <td className="py-3 px-4">
-                      <Link
-                        to={`/cases/${c.id}`}
-                        className="font-semibold text-[#0F2942] dark:text-emerald-300 hover:underline"
-                      >
-                        {c.borrowerName}
-                      </Link>
-                      <div className="text-[11px] font-mono text-slate-500">
-                        {c.accountNoMasked} · {c.id}
-                      </div>
-                    </td>
-                    <td className="py-3 px-4">
-                      <div>{c.city}, {c.state}</div>
-                      <div className="text-[11px] font-mono text-slate-500">{c.pincode}</div>
-                    </td>
-                    <td className="py-3 px-4 text-right font-semibold tabular-nums">
-                      {formatINR(c.outstandingAmount)}
-                    </td>
-                    <td className="py-3 px-4 text-right tabular-nums">
-                      <span className="font-semibold">{c.dpd}d</span>
-                      <div className="text-[11px] text-slate-500">{c.dpdBucket}</div>
-                    </td>
-                    <td className="py-3 px-4">
-                      <div className="flex items-center gap-2">
-                        <RiskScorePill score={c.riskScore} />
-                        <div className="text-[11px] text-slate-600 dark:text-slate-300 line-clamp-2 max-w-[220px]">
-                          {c.riskReasons.slice(0, 2).map((r) => r.label).join(' · ')}
+                {cases.map((c, idx) => {
+                  const rank = (pagination.page - 1) * 20 + idx + 1;
+                  return (
+                    <tr key={c.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
+                      <td className="py-3 px-3 tabular-nums">
+                        <div className="font-extrabold text-[#0F2942] dark:text-white">#{rank}</div>
+                        <div className="text-[11px] font-semibold text-[#0D7A5F]">
+                          P {Math.round(c.priorityScore)}
                         </div>
-                      </div>
-                    </td>
-                    <td className="py-3 px-4">
-                      <ChannelBadge channel={c.channel} />
-                    </td>
-                    <td className="py-3 px-4">
-                      <StatusBadge status={c.status} />
-                    </td>
-                    <td className="py-3 px-4 text-[11px] text-slate-500">
-                      {formatDateTime(c.updatedAt)}
-                    </td>
-                  </tr>
-                ))}
+                      </td>
+                      <td className="py-3 px-3">
+                        <Link
+                          to={`/cases/${c.id}`}
+                          className="font-semibold text-[#0F2942] dark:text-emerald-300 hover:underline"
+                        >
+                          {c.borrowerName}
+                        </Link>
+                        <div className="text-[11px] font-mono text-slate-500">
+                          {c.accountNoMasked} · {c.id}
+                        </div>
+                      </td>
+                      <td className="py-3 px-3">
+                        <div>{c.city}, {c.state}</div>
+                        <div className="text-[11px] font-mono text-slate-500">{c.pincode}</div>
+                      </td>
+                      <td className="py-3 px-3 text-right tabular-nums">
+                        <div className="font-bold text-slate-900 dark:text-white">
+                          {formatINR(c.overdueAmount)}
+                        </div>
+                        <div className="text-[10px] text-slate-500">
+                          Total: {formatINR(c.outstandingAmount)}
+                        </div>
+                      </td>
+                      <td className="py-3 px-3 text-right tabular-nums">
+                        <span className="font-semibold">{c.dpd}d</span>
+                        <div className="text-[11px] text-slate-500">{c.dpdBucket}</div>
+                      </td>
+                      <td className="py-3 px-3">
+                        <div className="flex items-start gap-2">
+                          <RiskScorePill score={c.riskScore} />
+                          <div className="text-[11px] text-slate-600 dark:text-slate-300 max-w-[220px] space-y-0.5">
+                            {c.riskReasons.slice(0, 3).map((r) => (
+                              <div key={r.code} className="truncate">
+                                {r.label}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      </td>
+                      <td className="py-3 px-3 max-w-[180px]">
+                        <div className="font-semibold text-[#0F2942] dark:text-slate-100 line-clamp-2">
+                          {c.nextBestAction?.action || 'Review account'}
+                        </div>
+                        <div className="text-[10px] text-slate-500">
+                          {c.nextBestAction?.timing || ''}
+                        </div>
+                      </td>
+                      <td className="py-3 px-3 space-y-1">
+                        <div>
+                          <ChannelBadge channel={c.channel} />
+                        </div>
+                        <div>
+                          <StatusBadge status={c.status} />
+                        </div>
+                      </td>
+                      <td className="py-3 px-3 text-[11px] text-slate-500 whitespace-nowrap">
+                        {formatDateTime(c.updatedAt)}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

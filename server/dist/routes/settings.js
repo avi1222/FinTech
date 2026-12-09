@@ -5,7 +5,7 @@ import { DEFAULT_CONFIG, getConfigValue, setConfigValue } from '../db/migrations
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { logAudit } from '../services/auditService.js';
 import { runRetentionAnonymizationJob } from '../services/retentionService.js';
-import { computeRiskScore, decideChannel, evaluateDefaultRule, } from '../services/scoringService.js';
+import { computeNextBestAction, computeOverdueAmount, computePriorityScore, computeRiskScore, decideChannel, evaluateDefaultRule, } from '../services/scoringService.js';
 import { broadcastEvent } from '../services/sseService.js';
 const router = Router();
 router.get('/', authenticate, (_req, res) => {
@@ -16,6 +16,7 @@ router.get('/', authenticate, (_req, res) => {
         channel_config: getConfigValue(db, 'channel_config') || DEFAULT_CONFIG.channel_config,
         compliance_config: getConfigValue(db, 'compliance_config') || DEFAULT_CONFIG.compliance_config,
         escalation_config: getConfigValue(db, 'escalation_config') || DEFAULT_CONFIG.escalation_config,
+        economics_config: getConfigValue(db, 'economics_config') || DEFAULT_CONFIG.economics_config,
         retention_config: getConfigValue(db, 'retention_config') || DEFAULT_CONFIG.retention_config,
     });
 });
@@ -143,6 +144,7 @@ router.put('/compliance-config', authenticate, requireRole('L1_MANAGER', 'EXECUT
 const escalationSchema = z.object({
     brokenPtpThreshold: z.coerce.number().int().min(1).max(10),
     disputeSlaHours: z.coerce.number().int().min(4).max(168),
+    promiseGraceDays: z.coerce.number().int().min(0).max(7).default(2),
 });
 router.put('/escalation-config', authenticate, requireRole('L1_MANAGER', 'EXECUTIVE'), (req, res) => {
     const parsed = escalationSchema.safeParse(req.body);
@@ -165,6 +167,37 @@ router.put('/escalation-config', authenticate, requireRole('L1_MANAGER', 'EXECUT
         userAgent: req.get('user-agent') || undefined,
     });
     res.json({ escalation_config: parsed.data });
+});
+const economicsSchema = z.object({
+    agentMonthlyCostInr: z.coerce.number().min(5000).max(200000),
+    travelPerVisitInr: z.coerce.number().min(0).max(2000),
+    callCostInr: z.coerce.number().min(0).max(200),
+    smsCostInr: z.coerce.number().min(0).max(20),
+    whatsappCostInr: z.coerce.number().min(0).max(20),
+    emailCostInr: z.coerce.number().min(0).max(20),
+    platformOverheadPerCaseInr: z.coerce.number().min(0).max(500),
+});
+router.put('/economics-config', authenticate, requireRole('L1_MANAGER', 'EXECUTIVE'), (req, res) => {
+    const parsed = economicsSchema.safeParse(req.body);
+    if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.message });
+        return;
+    }
+    const db = getDb();
+    const before = getConfigValue(db, 'economics_config');
+    setConfigValue(db, 'economics_config', parsed.data, req.user.id);
+    logAudit(db, {
+        actorId: req.user.id,
+        actorRole: req.user.role,
+        action: 'ECONOMICS_CONFIG_UPDATED',
+        entityType: 'system_config',
+        entityId: 'economics_config',
+        before,
+        after: parsed.data,
+        ipAddress: req.ip,
+        userAgent: req.get('user-agent') || undefined,
+    });
+    res.json({ economics_config: parsed.data });
 });
 const retentionSchema = z.object({
     retentionMonths: z.coerce.number().int().min(1).max(120),
@@ -227,8 +260,35 @@ export function recalculateCaseScoreAndChannel(caseId) {
         paymentHistory: JSON.parse(row.payment_history_json || '[]'),
     }, weights);
     const channelDecision = decideChannel(scoring.score, row.dpd, row.hardship_flag === 1, channelCfg);
+    const overdueAmount = computeOverdueAmount(row.emi_amount, row.missed_emi_count, row.outstanding_amount);
+    const hasAnyConsent = row.sms_consent === 1 ||
+        row.whatsapp_consent === 1 ||
+        row.email_consent === 1 ||
+        row.call_consent === 1;
+    const priority = computePriorityScore({
+        riskScore: scoring.score,
+        status: row.status,
+        overdueAmount,
+        outstandingAmount: row.outstanding_amount,
+        noContactCount: row.no_contact_count,
+        hardshipFlag: row.hardship_flag === 1,
+        hasAnyConsent,
+    });
+    const nba = computeNextBestAction({
+        status: row.status,
+        channel: channelDecision.channel,
+        riskScore: scoring.score,
+        priorityScore: priority.priorityScore,
+        dpd: row.dpd,
+        overdueAmount,
+        hardshipFlag: row.hardship_flag === 1,
+        brokenPtpCount: row.broken_ptp_count,
+        noContactCount: row.no_contact_count,
+        latestSentiment: row.latest_sentiment,
+        language: row.language,
+    });
     db.prepare(`UPDATE cases
-     SET risk_score = ?, risk_reasons_json = ?, channel = ?, channel_reason = ?, updated_at = ?
-     WHERE id = ?`).run(scoring.score, JSON.stringify(scoring.reasons), channelDecision.channel, channelDecision.reason, new Date().toISOString(), caseId);
+     SET risk_score = ?, risk_reasons_json = ?, priority_score = ?, overdue_amount = ?, statistical_prob = ?, next_best_action_json = ?, channel = ?, channel_reason = ?, updated_at = ?
+     WHERE id = ?`).run(scoring.score, JSON.stringify(scoring.reasons), priority.priorityScore, overdueAmount, scoring.statisticalProb, JSON.stringify(nba), channelDecision.channel, channelDecision.reason, new Date().toISOString(), caseId);
 }
 export default router;

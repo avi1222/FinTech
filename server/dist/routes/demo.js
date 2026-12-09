@@ -59,6 +59,14 @@ router.post('/tamper-audit', authenticate, requireRole('EXECUTIVE'), (_req, res)
         res.status(404).json({ error: 'No audit rows available to tamper' });
         return;
     }
+    // Store backup only if not already tampered so Restore Chain restores exact original bytes
+    const existingBackup = db
+        .prepare("SELECT value_json FROM system_config WHERE key = 'tamper_backup'")
+        .get();
+    if (!existingBackup) {
+        db.prepare(`INSERT INTO system_config (key, value_json, updated_at, updated_by)
+         VALUES ('tamper_backup', ?, ?, 'demo')`).run(JSON.stringify({ id: target.id, seq_no: target.seq_no, after_json: target.after_json }), new Date().toISOString());
+    }
     const tamperedPayload = JSON.stringify({
         tamperedDemo: true,
         note: 'Unauthorized silent DB edit without recomputing SHA-256 hash chain',
@@ -70,6 +78,24 @@ router.post('/tamper-audit', authenticate, requireRole('EXECUTIVE'), (_req, res)
         tamperedSeqNo: target.seq_no,
         tamperedId: target.id,
         message: `Modified audit row #${target.seq_no} directly in SQLite without updating hash chain.`,
+    });
+});
+router.post('/restore-audit', authenticate, requireRole('EXECUTIVE'), (_req, res) => {
+    const db = getDb();
+    const backupRow = db
+        .prepare("SELECT value_json FROM system_config WHERE key = 'tamper_backup'")
+        .get();
+    if (!backupRow) {
+        res.status(404).json({ error: 'No tampered row backup found to restore' });
+        return;
+    }
+    const backup = JSON.parse(backupRow.value_json);
+    db.prepare('UPDATE audit_logs SET after_json = ? WHERE id = ?').run(backup.after_json, backup.id);
+    db.prepare("DELETE FROM system_config WHERE key = 'tamper_backup'").run();
+    res.json({
+        ok: true,
+        restoredSeqNo: backup.seq_no,
+        message: `Restored original payload for audit row #${backup.seq_no}; SHA-256 hash chain intact.`,
     });
 });
 router.post('/reset', authenticate, requireRole('EXECUTIVE'), (_req, res) => {

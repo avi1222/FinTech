@@ -3,14 +3,17 @@ import { v4 as uuidv4 } from 'uuid';
 import { z } from 'zod';
 import { getDb } from '../db/connection.js';
 import { assertCaseInScope, authenticate, requireRole, } from '../middleware/auth.js';
-import { applyRebalancePlan, computeRebalancePlan, getAgentSummaries, } from '../services/allocationService.js';
+import { applyRebalancePlan, computeNeedsMoreAgentsCities, computeRebalancePlan, getAgentSummaries, } from '../services/allocationService.js';
 import { logAudit } from '../services/auditService.js';
 import { broadcastEvent } from '../services/sseService.js';
 const router = Router();
 router.get('/agents', authenticate, requireRole('L2_MANAGER', 'L1_MANAGER', 'EXECUTIVE'), (req, res) => {
     const db = getDb();
     const agents = getAgentSummaries(db, req.user);
-    res.json({ agents });
+    res.json({
+        agents,
+        needsMoreAgentsCities: computeNeedsMoreAgentsCities(agents),
+    });
 });
 const reassignSchema = z.object({
     caseId: z.string().min(1),
@@ -72,6 +75,7 @@ router.post('/rebalance/apply', authenticate, requireRole('L2_MANAGER', 'L1_MANA
         appliedMoves,
         after: preview.after,
         moves: preview.moves,
+        needsMoreAgentsCities: preview.needsMoreAgentsCities,
     });
 });
 export default router;

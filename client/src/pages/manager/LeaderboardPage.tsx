@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Trophy, ShieldCheck } from 'lucide-react';
+import { Trophy, ShieldCheck, Info } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
 import { formatINR } from '../../lib/format';
 import { SkeletonTable } from '../../components/ui/Skeleton';
@@ -12,8 +12,9 @@ interface LeaderboardRow {
   totalCases: number;
   paidCases: number;
   recoveredInr: number;
+  weeklyRecoveredInr: number;
   recoveryRate: number;
-  promiseKeptRate: number;
+  promiseKeptRate: number | null;
   ptpSampleSize: number;
   complianceScore: number;
   complianceSampleSize: number;
@@ -25,13 +26,22 @@ interface LeaderboardRow {
 export function LeaderboardPage() {
   const [rows, setRows] = useState<LeaderboardRow[]>([]);
   const [methodology, setMethodology] = useState('');
+  const [compositeFormula, setCompositeFormula] = useState('');
+  const [scopeDescription, setScopeDescription] = useState('');
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    apiFetch<{ leaderboard: LeaderboardRow[]; methodology: string }>('/api/leaderboard')
+    apiFetch<{
+      leaderboard: LeaderboardRow[];
+      methodology: string;
+      compositeFormula: string;
+      scopeDescription: string;
+    }>('/api/leaderboard')
       .then((res) => {
         setRows(res.leaderboard);
         setMethodology(res.methodology);
+        setCompositeFormula(res.compositeFormula);
+        setScopeDescription(res.scopeDescription);
       })
       .finally(() => setLoading(false));
   }, []);
@@ -46,7 +56,7 @@ export function LeaderboardPage() {
             <Trophy className="w-5 h-5 text-amber-500" /> Ethical Collections Leaderboard
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Computed strictly from verified database records · {methodology}
+            Scope: <strong>{scopeDescription}</strong> · {methodology}
           </p>
         </div>
         <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-semibold">
@@ -62,12 +72,19 @@ export function LeaderboardPage() {
                 <th className="py-3 px-4">Rank</th>
                 <th className="py-3 px-4">Agent</th>
                 <th className="py-3 px-4">City / State</th>
-                <th className="py-3 px-4 text-right">Recovered (INR)</th>
+                <th className="py-3 px-4 text-right">7d Weekly / Target</th>
                 <th className="py-3 px-4 text-right">Recovery % (n)</th>
                 <th className="py-3 px-4 text-right">PTP Kept % (n)</th>
-                <th className="py-3 px-4 text-right">Compliance %</th>
+                <th className="py-3 px-4 text-right">Policy Pass %</th>
                 <th className="py-3 px-4 text-right">Streak</th>
-                <th className="py-3 px-4 text-right">Composite</th>
+                <th className="py-3 px-4 text-right">
+                  <span
+                    className="inline-flex items-center gap-1 cursor-help underline decoration-dotted"
+                    title={compositeFormula}
+                  >
+                    Composite <Info className="w-3.5 h-3.5 text-slate-400" />
+                  </span>
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y dark:divide-[#223247]">
@@ -78,18 +95,32 @@ export function LeaderboardPage() {
                   <td className="py-3 px-4">
                     {r.city}, {r.state}
                   </td>
-                  <td className="py-3 px-4 text-right font-semibold tabular-nums">
-                    {formatINR(r.recoveredInr)}
+                  <td className="py-3 px-4 text-right tabular-nums">
+                    <div className="font-semibold text-[#0F2942] dark:text-white">
+                      {formatINR(r.weeklyRecoveredInr)}
+                    </div>
+                    <div className="text-[10px] text-slate-400">
+                      Target {formatINR(r.weeklyTargetInr)}
+                    </div>
                   </td>
                   <td className="py-3 px-4 text-right tabular-nums">
                     {r.recoveryRate}% <span className="text-slate-400">(n={r.totalCases})</span>
                   </td>
                   <td className="py-3 px-4 text-right tabular-nums">
-                    {r.promiseKeptRate}% <span className="text-slate-400">(n={r.ptpSampleSize})</span>
+                    {r.promiseKeptRate !== null ? (
+                      <>
+                        {r.promiseKeptRate}% <span className="text-slate-400">(n={r.ptpSampleSize})</span>
+                      </>
+                    ) : (
+                      <span className="text-slate-400">Insufficient data (n={r.ptpSampleSize})</span>
+                    )}
                   </td>
                   <td className="py-3 px-4 text-right tabular-nums">{r.complianceScore}%</td>
                   <td className="py-3 px-4 text-right tabular-nums">{r.streakDays}d</td>
-                  <td className="py-3 px-4 text-right font-extrabold text-[#0D7A5F] tabular-nums">
+                  <td
+                    className="py-3 px-4 text-right font-extrabold text-[#0D7A5F] tabular-nums"
+                    title={compositeFormula}
+                  >
                     {r.compositeScore}
                   </td>
                 </tr>

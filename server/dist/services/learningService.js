@@ -1,51 +1,107 @@
 import { v4 as uuidv4 } from 'uuid';
 import { getConfigValue, setConfigValue } from '../db/migrations.js';
 import { logAudit } from './auditService.js';
-import { computeRiskScore, decideChannel } from './scoringService.js';
+import { computeNextBestAction, computeOverdueAmount, computePriorityScore, computeRiskScore, decideChannel, } from './scoringService.js';
 export function generateLearningProposal(db) {
     const beforeWeights = getConfigValue(db, 'scoring_weights');
     const channelCfg = getConfigValue(db, 'channel_config');
-    // Analyze real DB outcomes
+    // Query real DB outcomes at proposal time (no hardcoded figures)
     const stats = db
         .prepare(`SELECT
         COUNT(*) as total,
         SUM(CASE WHEN status = 'PAID' THEN 1 ELSE 0 END) as paidCount,
-        AVG(CASE WHEN broken_ptp_count > 0 AND status != 'PAID' THEN 1.0 ELSE 0.0 END) as brokenPersistenceRate,
-        AVG(CASE WHEN no_contact_count >= 2 AND status != 'PAID' THEN 1.0 ELSE 0.0 END) as noContactDefaultRate,
-        AVG(CASE WHEN hardship_flag = 1 AND status = 'PAID' THEN 1.0 ELSE 0.0 END) as hardshipCureRate
+        SUM(CASE WHEN broken_ptp_count > 0 THEN 1 ELSE 0 END) as brokenCohortTotal,
+        SUM(CASE WHEN broken_ptp_count > 0 AND status != 'PAID' THEN 1 ELSE 0 END) as brokenUnpaidCount,
+        SUM(CASE WHEN no_contact_count >= 2 THEN 1 ELSE 0 END) as noContactCohortTotal,
+        SUM(CASE WHEN no_contact_count >= 2 AND status != 'PAID' THEN 1 ELSE 0 END) as noContactUnpaidCount,
+        SUM(CASE WHEN hardship_flag = 1 THEN 1 ELSE 0 END) as hardshipTotal,
+        SUM(CASE WHEN hardship_flag = 1 AND (status = 'PAID' OR status = 'RESTRUCTURE' OR channel = 'ASSISTED_RESTRUCTURE') THEN 1 ELSE 0 END) as hardshipEngagedCount,
+        SUM(CASE WHEN hardship_flag = 1 AND status = 'PAID' THEN 1 ELSE 0 END) as hardshipPaidCount
        FROM cases`)
         .get();
+    const ptpStats = db
+        .prepare(`SELECT
+        SUM(CASE WHEN status = 'KEPT' THEN 1 ELSE 0 END) as keptCount,
+        SUM(CASE WHEN status = 'BROKEN' THEN 1 ELSE 0 END) as brokenCount
+       FROM promises`)
+        .get();
+    const nbaStats = db
+        .prepare(`SELECT
+        COUNT(*) as totalDecisions,
+        SUM(CASE WHEN decision = 'OVERRIDDEN' THEN 1 ELSE 0 END) as overrideCount
+       FROM nba_overrides`)
+        .get();
+    const keptCount = ptpStats.keptCount || 0;
+    const brokenCount = ptpStats.brokenCount || 0;
+    const ptpSampleSize = keptCount + brokenCount;
+    const ptpKeptRatePct = ptpSampleSize >= 5 ? Number(((keptCount / ptpSampleSize) * 100).toFixed(1)) : null;
+    const brokenPersistencePct = stats.brokenCohortTotal > 0
+        ? Number(((stats.brokenUnpaidCount / stats.brokenCohortTotal) * 100).toFixed(1))
+        : 0;
+    const noContactDefaultPct = stats.noContactCohortTotal > 0
+        ? Number(((stats.noContactUnpaidCount / stats.noContactCohortTotal) * 100).toFixed(1))
+        : 0;
+    const paidRatePct = stats.total > 0 ? Number(((stats.paidCount / stats.total) * 100).toFixed(1)) : 0;
+    const hardshipPaidPct = stats.hardshipTotal > 0
+        ? Number(((stats.hardshipPaidCount / stats.hardshipTotal) * 100).toFixed(1))
+        : 0;
     const afterWeights = {
         ...beforeWeights,
-        brokenPtpWeight: Number(Math.min(14, beforeWeights.brokenPtpWeight + (stats.brokenPersistenceRate > 0.12 ? 1.5 : 0.5)).toFixed(1)),
-        noContactWeight: Number(Math.min(7, beforeWeights.noContactWeight + (stats.noContactDefaultRate > 0.1 ? 1.0 : 0.5)).toFixed(1)),
-        recentPaymentBonus: Number(Math.max(-14, beforeWeights.recentPaymentBonus - (stats.paidCount > 300 ? 1.0 : 0.5)).toFixed(1)),
-        hardshipWeight: Number(Math.max(3, beforeWeights.hardshipWeight - (stats.hardshipCureRate > 0.05 ? 1.0 : 0.5)).toFixed(1)),
+        brokenPtpWeight: Number(Math.min(13, beforeWeights.brokenPtpWeight + (brokenPersistencePct >= 65 ? 1.2 : 0.5)).toFixed(1)),
+        noContactWeight: Number(Math.min(7, beforeWeights.noContactWeight + (noContactDefaultPct >= 70 ? 0.8 : 0.4)).toFixed(1)),
+        recentPaymentBonus: Number(Math.max(-14, beforeWeights.recentPaymentBonus - (paidRatePct >= 10 ? 1.0 : 0.5)).toFixed(1)),
+        hardshipWeight: Number(Math.max(2.5, beforeWeights.hardshipWeight - (hardshipPaidPct >= 5 ? 0.8 : 0.4)).toFixed(1)),
     };
+    const ptpEvidence = ptpKeptRatePct !== null
+        ? `Portfolio Promise-Kept rate is ${ptpKeptRatePct}% (${keptCount} kept / ${ptpSampleSize} resolved).`
+        : `Promise sample n=${ptpSampleSize} (<5 resolved; insufficient data for rate).`;
     const explanation = [
         {
             parameter: 'brokenPtpWeight',
             before: beforeWeights.brokenPtpWeight,
             after: afterWeights.brokenPtpWeight,
-            evidence: `Observed ${Math.round(stats.brokenPersistenceRate * 100)}% delinquency persistence when borrower has broken >=1 promise; increasing weight surfaces repeat-break accounts earlier.`,
+            evidence: `Queried ${stats.brokenUnpaidCount}/${stats.brokenCohortTotal} (${brokenPersistencePct}%) cases with >=1 broken promise remain unpaid. ${ptpEvidence}`,
+            metrics: {
+                brokenUnpaidCount: stats.brokenUnpaidCount,
+                brokenCohortTotal: stats.brokenCohortTotal,
+                brokenPersistencePct,
+                ptpKeptRatePct,
+                ptpSampleSize,
+            },
         },
         {
             parameter: 'noContactWeight',
             before: beforeWeights.noContactWeight,
             after: afterWeights.noContactWeight,
-            evidence: `${Math.round(stats.noContactDefaultRate * 100)}% of cases with 2+ unreachable attempts remain unpaid; raising priority for field address verification.`,
+            evidence: `Queried ${stats.noContactUnpaidCount}/${stats.noContactCohortTotal} (${noContactDefaultPct}%) cases with 2+ unreachable attempts remain unpaid; raising priority for field address verification.`,
+            metrics: {
+                noContactUnpaidCount: stats.noContactUnpaidCount,
+                noContactCohortTotal: stats.noContactCohortTotal,
+                noContactDefaultPct,
+            },
         },
         {
             parameter: 'recentPaymentBonus',
             before: beforeWeights.recentPaymentBonus,
             after: afterWeights.recentPaymentBonus,
-            evidence: `Borrowers who paid in the prior cycle show strong self-cure propensity across ${stats.paidCount} settled cases; strengthening bonus keeps them on low-cost Digital track.`,
+            evidence: `Queried ${stats.paidCount}/${stats.total} (${paidRatePct}%) settled cases; strengthening prior-cycle payment credit keeps self-cure borrowers on low-cost Digital outreach.`,
+            metrics: {
+                paidCount: stats.paidCount,
+                totalCases: stats.total,
+                paidRatePct,
+            },
         },
         {
             parameter: 'hardshipWeight',
             before: beforeWeights.hardshipWeight,
             after: afterWeights.hardshipWeight,
-            evidence: `Hardship-flagged cases respond better to soft-touch restructure offers than high-pressure escalation; moderating risk penalty.`,
+            evidence: `Queried ${stats.hardshipTotal} hardship-flagged cases (${stats.hardshipPaidCount} settled, ${hardshipPaidPct}% cure rate; ${nbaStats.overrideCount || 0} manager NBA overrides logged); moderating penalty while keeping Care Queue soft-touch routing.`,
+            metrics: {
+                hardshipTotal: stats.hardshipTotal,
+                hardshipPaidCount: stats.hardshipPaidCount,
+                hardshipPaidPct,
+                nbaOverrideCount: nbaStats.overrideCount || 0,
+            },
         },
     ];
     // Simulate impact across sample of active cases
@@ -80,6 +136,9 @@ export function generateLearningProposal(db) {
         avgScoreDelta: activeCases.length > 0 ? Number((deltaSum / activeCases.length).toFixed(2)) : 0,
         channelShiftsToField: shiftsToField,
         channelShiftsToDigital: shiftsToDigital,
+        ptpKeptRatePct,
+        ptpSampleSize,
+        nbaOverrideCount: nbaStats.overrideCount || 0,
     };
     const id = uuidv4();
     const nowIso = new Date().toISOString();
@@ -113,7 +172,7 @@ export function applyApprovedProposal(db, proposalId, reviewerId, reviewerRole, 
     setConfigValue(db, 'scoring_weights', afterWeights, reviewerId);
     const cases = db.prepare('SELECT * FROM cases').all();
     const upd = db.prepare(`UPDATE cases
-     SET risk_score = ?, risk_reasons_json = ?, channel = ?, channel_reason = ?, updated_at = ?
+     SET risk_score = ?, risk_reasons_json = ?, priority_score = ?, overdue_amount = ?, statistical_prob = ?, next_best_action_json = ?, channel = ?, channel_reason = ?, updated_at = ?
      WHERE id = ?`);
     const tx = db.transaction(() => {
         for (const c of cases) {
@@ -130,7 +189,31 @@ export function applyApprovedProposal(db, proposalId, reviewerId, reviewerRole, 
                 paymentHistory: JSON.parse(c.payment_history_json || '[]'),
             }, afterWeights);
             const ch = decideChannel(scoring.score, c.dpd, c.hardship_flag === 1, channelCfg);
-            upd.run(scoring.score, JSON.stringify(scoring.reasons), ch.channel, ch.reason, nowIso, c.id);
+            const overdueAmount = computeOverdueAmount(c.emi_amount, c.missed_emi_count, c.outstanding_amount);
+            const hasAnyConsent = c.sms_consent === 1 || c.whatsapp_consent === 1 || c.email_consent === 1 || c.call_consent === 1;
+            const priority = computePriorityScore({
+                riskScore: scoring.score,
+                status: c.status,
+                overdueAmount,
+                outstandingAmount: c.outstanding_amount,
+                noContactCount: c.no_contact_count,
+                hardshipFlag: c.hardship_flag === 1,
+                hasAnyConsent,
+            });
+            const nba = computeNextBestAction({
+                status: c.status,
+                channel: ch.channel,
+                riskScore: scoring.score,
+                priorityScore: priority.priorityScore,
+                dpd: c.dpd,
+                overdueAmount,
+                hardshipFlag: c.hardship_flag === 1,
+                brokenPtpCount: c.broken_ptp_count,
+                noContactCount: c.no_contact_count,
+                latestSentiment: c.latest_sentiment,
+                language: c.language,
+            });
+            upd.run(scoring.score, JSON.stringify(scoring.reasons), priority.priorityScore, overdueAmount, scoring.statisticalProb, JSON.stringify(nba), ch.channel, ch.reason, nowIso, c.id);
         }
         db.prepare(`UPDATE model_proposals
        SET status = 'APPROVED', reviewed_by = ?, review_note = ?, reviewed_at = ?

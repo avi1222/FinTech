@@ -10,6 +10,7 @@ import {
 } from '../middleware/auth.js';
 import {
   applyRebalancePlan,
+  computeNeedsMoreAgentsCities,
   computeRebalancePlan,
   getAgentSummaries,
 } from '../services/allocationService.js';
@@ -26,7 +27,10 @@ router.get(
   (req: AuthedRequest, res) => {
     const db = getDb();
     const agents = getAgentSummaries(db, req.user!);
-    res.json({ agents });
+    res.json({
+      agents,
+      needsMoreAgentsCities: computeNeedsMoreAgentsCities(agents),
+    });
   }
 );
 
@@ -134,6 +138,7 @@ router.post(
       appliedMoves,
       after: preview.after,
       moves: preview.moves,
+      needsMoreAgentsCities: preview.needsMoreAgentsCities,
     });
   }
 );

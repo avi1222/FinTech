@@ -49,6 +49,29 @@ export function getAgentSummaries(db, user) {
         };
     });
 }
+export function computeNeedsMoreAgentsCities(agents) {
+    const byCity = new Map();
+    for (const a of agents) {
+        const cur = byCity.get(a.city) || { state: a.state, activeCases: 0, totalCapacity: 0 };
+        cur.activeCases += a.activeCases;
+        cur.totalCapacity += a.capacity;
+        byCity.set(a.city, cur);
+    }
+    const alerts = [];
+    for (const [city, info] of byCity.entries()) {
+        if (info.activeCases > info.totalCapacity) {
+            alerts.push({
+                city,
+                state: info.state,
+                activeCases: info.activeCases,
+                totalCapacity: info.totalCapacity,
+                shortfall: info.activeCases - info.totalCapacity,
+                needsMoreAgents: true,
+            });
+        }
+    }
+    return alerts;
+}
 /**
  * Computes a pin-code + DPD bucket + risk + recovery-weighted rebalance plan without mutating DB.
  */
@@ -58,16 +81,22 @@ export function computeRebalancePlan(db, user, targetState) {
         ? before.filter((a) => a.state === targetState)
         : before;
     if (agents.length < 2) {
-        return { before, after: before, moves: [], totalMoves: 0 };
+        return {
+            before,
+            after: before,
+            moves: [],
+            totalMoves: 0,
+            needsMoreAgentsCities: computeNeedsMoreAgentsCities(before),
+        };
     }
     const scope = buildCaseScopeSql(user, 'c');
     const stateClause = targetState ? ' AND c.state = ?' : '';
     const stateParams = targetState ? [targetState] : [];
     const activeCases = db
-        .prepare(`SELECT c.id, c.borrower_name, c.city, c.state, c.pincode, c.dpd_bucket, c.risk_score, c.assigned_agent_id
+        .prepare(`SELECT c.id, c.borrower_name, c.city, c.state, c.pincode, c.dpd_bucket, c.risk_score, c.priority_score, c.assigned_agent_id
        FROM cases c
        WHERE (${scope.sql}) AND c.status != 'PAID'${stateClause}
-       ORDER BY c.risk_score DESC, c.dpd DESC`)
+       ORDER BY c.priority_score DESC, c.risk_score DESC, c.dpd DESC`)
         .all(...scope.params, ...stateParams);
     const simLoad = new Map();
     const agentById = new Map();
@@ -75,7 +104,6 @@ export function computeRebalancePlan(db, user, targetState) {
         simLoad.set(a.agentId, a.activeCases);
         agentById.set(a.agentId, { ...a });
     }
-    // Group agents by city so rebalancing stays geographically valid
     const avgLoadByCity = new Map();
     const agentsByCity = new Map();
     for (const a of agents) {
@@ -88,23 +116,34 @@ export function computeRebalancePlan(db, user, targetState) {
         avgLoadByCity.set(city, total / list.length);
     }
     const moves = [];
-    // Reassign excess cases from overloaded agents (or wrong-city/high-risk mismatch) to underloaded/high-recovery pin-cluster agents
-    for (const c of activeCases) {
-        if (moves.length >= 60)
-            break; // keep bulk rebalance focused and clean per run
+    // Pass 1: Eliminate all >100% capacity overloads within each city/pin cluster
+    // Pass 2: Smooth remaining load imbalance / pin mismatches up to reasonable cap
+    const sortedForOverload = [...activeCases].sort((a, b) => {
+        const loadA = a.assigned_agent_id ? simLoad.get(a.assigned_agent_id) || 0 : 0;
+        const capA = a.assigned_agent_id ? agentById.get(a.assigned_agent_id)?.capacity || 100 : 100;
+        const loadB = b.assigned_agent_id ? simLoad.get(b.assigned_agent_id) || 0 : 0;
+        const capB = b.assigned_agent_id ? agentById.get(b.assigned_agent_id)?.capacity || 100 : 100;
+        const overA = loadA > capA ? 1 : 0;
+        const overB = loadB > capB ? 1 : 0;
+        if (overA !== overB)
+            return overB - overA;
+        return b.priority_score - a.priority_score;
+    });
+    for (const c of sortedForOverload) {
         const cityAgents = agentsByCity.get(c.city);
         if (!cityAgents || cityAgents.length < 2)
             continue;
         const currentAgent = c.assigned_agent_id ? agentById.get(c.assigned_agent_id) : undefined;
         const avgCityLoad = avgLoadByCity.get(c.city) || 50;
         const currentLoad = c.assigned_agent_id ? simLoad.get(c.assigned_agent_id) || 0 : 999;
-        // Only move if unassigned, wrong city, or current agent is above city average + 2 (or capacity)
+        const isOverCapacity = Boolean(currentAgent && currentLoad > currentAgent.capacity);
+        if (!isOverCapacity && moves.length >= 120)
+            continue;
         const pinMismatch = currentAgent && !currentAgent.pincodes.includes(c.pincode);
-        const overloaded = currentLoad > avgCityLoad + 1.5 || (currentAgent && currentLoad > currentAgent.capacity);
+        const overloaded = isOverCapacity || currentLoad > avgCityLoad + 2;
         if (currentAgent && currentAgent.city === c.city && !overloaded && !pinMismatch) {
             continue;
         }
-        // Score candidate agents in the same city: pin match + recovery rate + spare capacity
         let bestAgent = null;
         let bestScore = -Infinity;
         for (const cand of cityAgents) {
@@ -114,7 +153,7 @@ export function computeRebalancePlan(db, user, targetState) {
             if (candLoad >= cand.capacity)
                 continue;
             const pinScore = cand.pincodes.includes(c.pincode) ? 25 : 0;
-            const loadDelta = avgCityLoad - candLoad;
+            const loadDelta = (isOverCapacity ? cand.capacity : avgCityLoad) - candLoad;
             const perfBonus = c.risk_score >= 65 ? cand.recoveryRate * 0.6 : cand.recoveryRate * 0.2;
             const totalScore = pinScore + loadDelta * 4 + perfBonus;
             if (totalScore > bestScore) {
@@ -124,7 +163,7 @@ export function computeRebalancePlan(db, user, targetState) {
         }
         if (bestAgent) {
             const targetLoad = simLoad.get(bestAgent.agentId) || 0;
-            if (currentAgent && targetLoad + 1 >= currentLoad && !pinMismatch) {
+            if (currentAgent && !isOverCapacity && targetLoad + 1 >= currentLoad && !pinMismatch) {
                 continue;
             }
             if (c.assigned_agent_id && simLoad.has(c.assigned_agent_id)) {
@@ -141,10 +180,10 @@ export function computeRebalancePlan(db, user, targetState) {
                 fromAgentName: currentAgent?.name || 'Unassigned',
                 toAgentId: bestAgent.agentId,
                 toAgentName: bestAgent.name,
-                reason: pinMismatch
-                    ? `Pin-code cluster match (${c.pincode}) & workload balance`
-                    : c.risk_score >= 65
-                        ? `High-risk (${c.risk_score}) routed to higher-recovery agent & balanced load`
+                reason: isOverCapacity
+                    ? `Relief from overloaded agent (>100% cap) within ${c.city} cluster`
+                    : pinMismatch
+                        ? `Pin-code cluster match (${c.pincode}) & workload balance`
                         : `Capacity balancing across ${c.city} cluster`,
             });
         }
@@ -162,6 +201,7 @@ export function computeRebalancePlan(db, user, targetState) {
         after,
         moves,
         totalMoves: moves.length,
+        needsMoreAgentsCities: computeNeedsMoreAgentsCities(after),
     };
 }
 export function applyRebalancePlan(db, user, moves, ipAddress, userAgent) {

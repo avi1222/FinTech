@@ -212,6 +212,9 @@ export function SettingsPage() {
         {/* Compliance Policy */}
         <div className="bg-white dark:bg-[#111C2B] border border-slate-200 dark:border-[#223247] rounded-2xl p-5 space-y-3">
           <h2 className="text-sm font-bold">Compliance Windows & Caps</h2>
+          <p className="text-[11px] text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-lg px-2.5 py-1.5">
+            Verify contact windows against the regulator's current circulars
+          </p>
           <div className="grid grid-cols-3 gap-2">
             <div>
               <label className="block font-semibold mb-1">Start Hour (IST)</label>

@@ -12,7 +12,7 @@ import { CITIES } from '../db/seed.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { logAudit } from '../services/auditService.js';
 import { encryptField, hashAccountNo } from '../services/cryptoService.js';
-import { computeDpdBucket, computeRiskScore, decideChannel, evaluateDefaultRule, } from '../services/scoringService.js';
+import { computeDpdBucket, computeNextBestAction, computeOverdueAmount, computePriorityScore, computeRiskScore, decideChannel, evaluateDefaultRule, } from '../services/scoringService.js';
 import { broadcastEvent } from '../services/sseService.js';
 const router = Router();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } });
@@ -65,10 +65,11 @@ function processIntakeRecords(records, filename, source, actorId, actorRole) {
       loan_type, emi_amount, missed_emi_count, outstanding_amount, original_outstanding,
       dpd, dpd_bucket, is_default, status, language, sms_consent, whatsapp_consent,
       email_consent, call_consent, payment_history_json, risk_score, risk_reasons_json,
+      priority_score, overdue_amount, statistical_prob, next_best_action_json,
       channel, channel_reason, hardship_flag, broken_ptp_count, no_contact_count,
       latest_sentiment, assigned_agent_id, is_synthetic, created_at, updated_at
     ) VALUES (
-      ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OVERDUE', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, NULL, ?, 1, ?, ?
+      ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OVERDUE', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, NULL, ?, 1, ?, ?
     )
   `);
     const insertEventStmt = db.prepare(`
@@ -137,9 +138,36 @@ function processIntakeRecords(records, filename, source, actorId, actorRole) {
                 paymentHistory: payHistory,
             }, weights);
             const channelDecision = decideChannel(scoring.score, data.dpd, false, channelCfg);
+            const overdueAmount = computeOverdueAmount(data.emi_amount, data.missed_emi_count, data.outstanding_amount);
+            const hasAnyConsent = data.sms_consent === 1 ||
+                data.whatsapp_consent === 1 ||
+                data.email_consent === 1 ||
+                data.call_consent === 1;
+            const priority = computePriorityScore({
+                riskScore: scoring.score,
+                status: 'OVERDUE',
+                overdueAmount,
+                outstandingAmount: data.outstanding_amount,
+                noContactCount: 0,
+                hardshipFlag: false,
+                hasAnyConsent,
+            });
+            const nba = computeNextBestAction({
+                status: 'OVERDUE',
+                channel: channelDecision.channel,
+                riskScore: scoring.score,
+                priorityScore: priority.priorityScore,
+                dpd: data.dpd,
+                overdueAmount,
+                hardshipFlag: false,
+                brokenPtpCount: 0,
+                noContactCount: 0,
+                latestSentiment: null,
+                language: data.language,
+            });
             const agentRow = findAgentStmt.get(data.city, data.state, `%${data.pincode}%`);
             const caseId = `case-${uuidv4().slice(0, 8)}`;
-            insertCaseStmt.run(caseId, accHash, encryptField(data.account_no.trim()), data.account_no.trim().slice(-4), data.borrower_name.trim(), encryptField(data.phone.trim()), data.phone.trim().slice(-4), encryptField(data.address.trim()), data.city.trim(), data.state.trim(), data.pincode.trim(), coords.lat, coords.lng, data.loan_type, data.emi_amount, data.missed_emi_count, data.outstanding_amount, data.outstanding_amount, data.dpd, dpdBucket, isDefault, data.language, data.sms_consent, data.whatsapp_consent, data.email_consent, data.call_consent, JSON.stringify(payHistory), scoring.score, JSON.stringify(scoring.reasons), channelDecision.channel, channelDecision.reason, agentRow?.id || null, nowIso, nowIso);
+            insertCaseStmt.run(caseId, accHash, encryptField(data.account_no.trim()), data.account_no.trim().slice(-4), data.borrower_name.trim(), encryptField(data.phone.trim()), data.phone.trim().slice(-4), encryptField(data.address.trim()), data.city.trim(), data.state.trim(), data.pincode.trim(), coords.lat, coords.lng, data.loan_type, data.emi_amount, data.missed_emi_count, data.outstanding_amount, data.outstanding_amount, data.dpd, dpdBucket, isDefault, data.language, data.sms_consent, data.whatsapp_consent, data.email_consent, data.call_consent, JSON.stringify(payHistory), scoring.score, JSON.stringify(scoring.reasons), priority.priorityScore, overdueAmount, scoring.statisticalProb, JSON.stringify(nba), channelDecision.channel, channelDecision.reason, agentRow?.id || null, nowIso, nowIso);
             insertEventStmt.run(uuidv4(), caseId, actorId, `Ingested via ${source} (${filename}) — Risk ${scoring.score}, Channel ${channelDecision.channel}`, JSON.stringify({ source, filename, riskScore: scoring.score }), nowIso);
             loadedCount++;
             loadedIds.push(caseId);

@@ -11,10 +11,15 @@ import {
   MessageSquarePlus,
   CheckCircle2,
   ShieldAlert,
+  ShieldCheck,
+  FileSearch,
+  Download,
+  Sparkles,
 } from 'lucide-react';
-import { apiFetch, ApiError } from '../../lib/api';
+import { apiFetch, ApiError, getStoredToken } from '../../lib/api';
 import { formatDateTime, formatINR, LANGUAGE_LABELS } from '../../lib/format';
 import { cacheCaseDetail, getCachedCaseDetail } from '../../lib/offlineQueue';
+import { useAuth } from '../../context/AuthContext';
 import { useOffline } from '../../context/OfflineContext';
 import { ChannelBadge, RiskScorePill, StatusBadge } from '../../components/ui/Badge';
 import { Modal } from '../../components/ui/Modal';
@@ -73,12 +78,34 @@ interface CaseDetailResponse {
 
 export function AgentCaseDetailPage() {
   const { id } = useParams<{ id: string }>();
+  const { user } = useAuth();
   const { isOffline, queueAction } = useOffline();
+
+  const [nbaOverrideModal, setNbaOverrideModal] = useState(false);
+  const [nbaChosenAction, setNbaChosenAction] = useState('Assign priority field visit');
+  const [nbaOverrideReason, setNbaOverrideReason] = useState('');
 
   const [detail, setDetail] = useState<CaseDetailResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [banner, setBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [activeTab, setActiveTab] = useState<'OVERVIEW' | 'TRAIL'>('OVERVIEW');
+  const [caseAudit, setCaseAudit] = useState<{
+    entries: Array<{
+      id: string;
+      seq_no: number;
+      created_at: string;
+      actor_id: string;
+      actor_name: string | null;
+      actor_role: string;
+      action: string;
+      entity_type: string;
+      entity_id: string;
+      after_json: string | null;
+      entry_hash: string;
+    }>;
+    verification: { valid: boolean; totalChecked: number; durationMs: number; firstTamperedSeq: number | null };
+  } | null>(null);
 
   // Unmask PII state
   const [unmasked, setUnmasked] = useState<{
@@ -136,9 +163,12 @@ export function AgentCaseDetailPage() {
     try {
       const res = await apiFetch<CaseDetailResponse>(`/api/cases/${id}`);
       setDetail(res);
-      setPtpAmount(String(res.case.emiAmount));
-      setPayAmount(String(res.case.emiAmount));
+      setPtpAmount(String(res.case.overdueAmount || res.case.emiAmount));
+      setPayAmount(String(res.case.overdueAmount || res.case.emiAmount));
       await cacheCaseDetail(id, res);
+      apiFetch<typeof caseAudit>(`/api/cases/${id}/audit`)
+        .then(setCaseAudit)
+        .catch(() => undefined);
     } catch (err) {
       const cached = (await getCachedCaseDetail(id)) as CaseDetailResponse | null;
       if (cached) {
@@ -155,6 +185,48 @@ export function AgentCaseDetailPage() {
     loadDetail();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, isOffline]);
+
+  const handleDownloadDossier = async () => {
+    if (!id) return;
+    const token = getStoredToken();
+    const res = await fetch(`/api/cases/${id}/dossier.pdf`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) {
+      setBanner({ type: 'err', text: 'Unable to generate PDF dossier.' });
+      return;
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `RecoverIQ_Dossier_${id}.pdf`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleNbaDecision = async (decision: 'ACCEPTED' | 'OVERRIDDEN') => {
+    if (!id || !detail) return;
+    const chosen =
+      decision === 'ACCEPTED'
+        ? detail.case.nextBestAction?.action || 'Accepted NBA'
+        : nbaChosenAction;
+    await apiFetch(`/api/cases/${id}/nba-decision`, {
+      method: 'POST',
+      body: JSON.stringify({
+        decision,
+        chosenAction: chosen,
+        reason: decision === 'ACCEPTED' ? 'Manager accepted NBA recommendation' : nbaOverrideReason,
+      }),
+    });
+    setNbaOverrideModal(false);
+    setNbaOverrideReason('');
+    setBanner({
+      type: 'ok',
+      text: `Next-Best-Action ${decision.toLowerCase()} & logged to Learning Loop + audit trail.`,
+    });
+    await loadDetail();
+  };
 
   const handleRevealPii = async () => {
     if (!id) return;
@@ -380,15 +452,53 @@ export function AgentCaseDetailPage() {
   }
 
   const c = detail.case;
+  const sentimentText =
+    c.latestSentiment !== null && c.latestSentiment !== undefined
+      ? c.latestSentiment > 0.2
+        ? 'Positive'
+        : c.latestSentiment < -0.2
+          ? 'Negative'
+          : 'Neutral'
+      : null;
 
   return (
     <div className="space-y-3.5">
-      <Link
-        to="/agent"
-        className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300"
-      >
-        <ArrowLeft className="w-4 h-4" /> Back to Worklist
-      </Link>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Link
+          to={user?.role === 'AGENT' ? '/agent' : '/cases'}
+          className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300"
+        >
+          <ArrowLeft className="w-4 h-4" /> Back to {user?.role === 'AGENT' ? 'Worklist' : 'Cases'}
+        </Link>
+        <div className="flex items-center gap-2 flex-wrap">
+          {!isOffline && (
+            <button
+              onClick={handleDownloadDossier}
+              className="px-3 py-1.5 rounded-xl bg-[#0F2942] text-white text-xs font-semibold inline-flex items-center gap-1.5"
+            >
+              <Download className="w-3.5 h-3.5" /> Download Dossier PDF
+            </button>
+          )}
+          <div className="flex gap-1.5 bg-white dark:bg-[#111C2B] p-1 rounded-xl border border-slate-200 dark:border-[#223247] text-xs font-semibold">
+            <button
+              onClick={() => setActiveTab('OVERVIEW')}
+              className={`px-3 py-1 rounded-lg ${
+                activeTab === 'OVERVIEW' ? 'bg-[#0F2942] text-white' : 'text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              Overview
+            </button>
+            <button
+              onClick={() => setActiveTab('TRAIL')}
+              className={`px-3 py-1 rounded-lg inline-flex items-center gap-1 ${
+                activeTab === 'TRAIL' ? 'bg-[#0F2942] text-white' : 'text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              <FileSearch className="w-3.5 h-3.5" /> Trail ({caseAudit?.entries.length ?? detail.timeline.length})
+            </button>
+          </div>
+        </div>
+      </div>
 
       {banner && (
         <div
@@ -420,8 +530,35 @@ export function AgentCaseDetailPage() {
               {LANGUAGE_LABELS[c.language] || c.language}
             </div>
           </div>
-          <RiskScorePill score={c.riskScore} />
+          <div className="flex items-center gap-1.5 shrink-0">
+            <span className="px-2 py-1 rounded-lg bg-[#0F2942] text-white text-[11px] font-bold tabular-nums">
+              Priority {Math.round(c.priorityScore)}
+            </span>
+            <RiskScorePill score={c.riskScore} />
+          </div>
         </div>
+
+        {sentimentText && (
+          <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0B131E] border border-slate-200 dark:border-[#223247] text-xs">
+            <span className="text-slate-500">Borrower Sentiment</span>
+            <div className="flex items-center gap-2">
+              <span
+                className={`px-2 py-0.5 rounded font-bold text-[11px] ${
+                  sentimentText === 'Positive'
+                    ? 'bg-emerald-100 text-emerald-800'
+                    : sentimentText === 'Negative'
+                      ? 'bg-red-100 text-red-800'
+                      : 'bg-amber-100 text-amber-800'
+                }`}
+              >
+                {sentimentText}
+              </span>
+              <span className="font-mono font-semibold tabular-nums">
+                ({c.latestSentiment?.toFixed(2)})
+              </span>
+            </div>
+          </div>
+        )}
 
         {/* Masked / Unmasked PII block */}
         <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#0B131E] border border-slate-200 dark:border-[#223247] space-y-1.5 text-xs">
@@ -455,8 +592,13 @@ export function AgentCaseDetailPage() {
 
         <div className="grid grid-cols-3 gap-2 text-center">
           <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#0B131E]">
-            <div className="text-[11px] text-slate-500">Outstanding</div>
-            <div className="text-sm font-bold tabular-nums">{formatINR(c.outstandingAmount)}</div>
+            <div className="text-[11px] text-slate-500">Overdue now</div>
+            <div className="text-sm font-bold tabular-nums text-[#0F2942] dark:text-white">
+              {formatINR(c.overdueAmount)}
+            </div>
+            <div className="text-[10px] text-slate-400 tabular-nums">
+              Total: {formatINR(c.outstandingAmount)}
+            </div>
           </div>
           <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#0B131E]">
             <div className="text-[11px] text-slate-500">EMI</div>
@@ -491,6 +633,100 @@ export function AgentCaseDetailPage() {
         </div>
       </div>
 
+      {/* Next-Best-Action Card */}
+      {c.nextBestAction?.action && (
+        <div className="bg-gradient-to-br from-[#0F2942] to-[#163B5C] text-white rounded-xl p-4 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-300">
+              <Sparkles className="w-4 h-4" /> Next-Best-Action Recommendation
+            </span>
+            <span className="px-2 py-0.5 rounded bg-white/15 text-[11px] font-semibold">
+              {Math.round((c.nextBestAction.confidence || 0.8) * 100)}% conf · {c.nextBestAction.policyStatus}
+            </span>
+          </div>
+          <div className="font-bold text-sm">{c.nextBestAction.action}</div>
+          <div className="text-xs text-slate-200">Optimal timing: {c.nextBestAction.timing}</div>
+          {c.nextBestAction.reasons?.length > 0 && (
+            <ul className="text-[11px] text-slate-200 space-y-0.5 list-disc pl-4">
+              {c.nextBestAction.reasons.slice(0, 3).map((r, i) => (
+                <li key={i}>{r}</li>
+              ))}
+            </ul>
+          )}
+          {user && user.role !== 'AGENT' && !isOffline && (
+            <div className="pt-2 flex gap-2 text-xs">
+              <button
+                onClick={() => handleNbaDecision('ACCEPTED')}
+                className="px-3 py-1.5 rounded-lg bg-[#0D7A5F] hover:bg-[#149A79] font-semibold"
+              >
+                Accept NBA
+              </button>
+              <button
+                onClick={() => setNbaOverrideModal(true)}
+                className="px-3 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 font-semibold"
+              >
+                Override with Reason
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Dedicated Case Audit Trail Tab */}
+      {activeTab === 'TRAIL' ? (
+        <div className="bg-white dark:bg-[#111C2B] border border-slate-200 dark:border-[#223247] rounded-xl p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-bold text-[#0F2942] dark:text-white">
+              Cryptographic Audit Trail ({caseAudit?.entries.length ?? 0} entries)
+            </h2>
+            {caseAudit?.verification && (
+              <span
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold ${
+                  caseAudit.verification.valid
+                    ? 'bg-emerald-100 text-emerald-800'
+                    : 'bg-red-100 text-red-800'
+                }`}
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                {caseAudit.verification.valid
+                  ? `SHA-256 Hash-Verified (${caseAudit.verification.totalChecked.toLocaleString('en-IN')} chain rows)`
+                  : `Chain Tamper at #${caseAudit.verification.firstTamperedSeq}`}
+              </span>
+            )}
+          </div>
+          {!caseAudit || caseAudit.entries.length === 0 ? (
+            <p className="text-xs text-slate-500">No audit entries recorded for this case yet.</p>
+          ) : (
+            <div className="space-y-2.5 max-h-[460px] overflow-y-auto pr-1">
+              {caseAudit.entries.map((entry) => (
+                <div
+                  key={entry.id}
+                  className="p-3 rounded-xl bg-slate-50 dark:bg-[#0B131E] border border-slate-200 dark:border-[#223247] text-xs space-y-1"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono font-bold text-[#0F2942] dark:text-emerald-300">
+                      #{entry.seq_no} · {entry.action}
+                    </span>
+                    <span className="text-[11px] text-slate-500">{formatDateTime(entry.created_at)}</span>
+                  </div>
+                  <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                    Actor: {entry.actor_name || entry.actor_id} ({entry.actor_role})
+                  </div>
+                  {entry.after_json && (
+                    <div className="font-mono text-[10px] text-slate-500 break-all">
+                      {entry.after_json}
+                    </div>
+                  )}
+                  <div className="font-mono text-[10px] text-slate-400">
+                    SHA-256: {entry.entry_hash.slice(0, 24)}…
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      ) : (
+        <>
       {/* Thumb-friendly Action Grid */}
       <div className="grid grid-cols-2 gap-2.5">
         <button
@@ -605,6 +841,8 @@ export function AgentCaseDetailPage() {
           </div>
         )}
       </div>
+        </>
+      )}
 
       {/* Modals */}
       <Modal open={unmaskModal} onClose={() => setUnmaskModal(false)} title="Confirm PII Unmask">
@@ -828,6 +1066,36 @@ export function AgentCaseDetailPage() {
             className="w-full py-2.5 rounded-xl bg-purple-700 text-white font-semibold disabled:opacity-50"
           >
             Confirm Dispute Hold
+          </button>
+        </div>
+      </Modal>
+
+      <Modal open={nbaOverrideModal} onClose={() => setNbaOverrideModal(false)} title="Override Next-Best-Action">
+        <div className="space-y-3 text-xs">
+          <div>
+            <label className="block font-semibold mb-1">Chosen Action</label>
+            <input
+              value={nbaChosenAction}
+              onChange={(e) => setNbaChosenAction(e.target.value)}
+              className="w-full p-2.5 rounded-xl border dark:bg-[#0B131E] dark:border-[#223247]"
+            />
+          </div>
+          <div>
+            <label className="block font-semibold mb-1">Override Reason (feeds Learning Loop)</label>
+            <textarea
+              rows={3}
+              value={nbaOverrideReason}
+              onChange={(e) => setNbaOverrideReason(e.target.value)}
+              placeholder="Explain why manager is overriding the recommended action..."
+              className="w-full p-2.5 rounded-xl border dark:bg-[#0B131E] dark:border-[#223247]"
+            />
+          </div>
+          <button
+            disabled={nbaOverrideReason.trim().length < 3}
+            onClick={() => handleNbaDecision('OVERRIDDEN')}
+            className="w-full py-2.5 rounded-xl bg-[#0F2942] text-white font-semibold disabled:opacity-50"
+          >
+            Record NBA Override (Audit Logged)
           </button>
         </div>
       </Modal>

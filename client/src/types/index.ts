@@ -45,6 +45,7 @@ export interface MaskedCase {
   loanType: 'PERSONAL_LOAN' | 'TWO_WHEELER';
   emiAmount: number;
   missedEmiCount: number;
+  overdueAmount: number;
   outstandingAmount: number;
   originalOutstanding: number;
   dpd: number;
@@ -61,12 +62,23 @@ export interface MaskedCase {
   paymentHistory: Array<{ month: string; paid: boolean }>;
   riskScore: number;
   riskReasons: RiskReason[];
+  priorityScore: number;
+  statisticalProb: number;
+  nextBestAction?: {
+    action: string;
+    actionCode: string;
+    timing: string;
+    confidence: number;
+    policyStatus: string;
+    reasons: string[];
+  };
   channel: ChannelType;
   channelReason: string;
   hardshipFlag: boolean;
   brokenPtpCount: number;
   noContactCount: number;
   latestSentiment: number | null;
+  sentimentLabel?: 'POSITIVE' | 'NEUTRAL' | 'NEGATIVE' | null;
   assignedAgentId: string | null;
   assignedAgentName: string | null;
   disputeReason: string | null;

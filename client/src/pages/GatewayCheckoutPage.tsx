@@ -19,12 +19,15 @@ interface CheckoutInfo {
     accountLast4: string;
     city: string;
     state: string;
+    overdueAmount?: number;
+    outstandingAmount?: number;
     caseStatus: string;
   };
 }
 
 export function GatewayCheckoutPage() {
-  const { token } = useParams<{ token: string }>();
+  const { token, code } = useParams<{ token?: string; code?: string }>();
+  const [resolvedToken, setResolvedToken] = useState<string | undefined>(token);
   const [info, setInfo] = useState<CheckoutInfo | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -38,30 +41,42 @@ export function GatewayCheckoutPage() {
     webhookEventId?: string;
   } | null>(null);
 
-  const loadOrder = () => {
-    if (!token) return;
+  const loadOrder = async () => {
     setLoading(true);
-    fetch(`/api/gateway/checkout/${encodeURIComponent(token)}`)
-      .then(async (r) => {
-        const data = await r.json();
-        if (!r.ok) throw new Error(data.error || 'Invalid payment link');
-        setInfo(data);
-      })
-      .catch((e) => setError((e as Error).message))
-      .finally(() => setLoading(false));
+    setError(null);
+    try {
+      let activeToken = token;
+      if (!activeToken && code) {
+        const res = await fetch(`/api/portal/resolve/${encodeURIComponent(code)}`);
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Short payment link not found');
+        activeToken = data.payment_token;
+        setResolvedToken(activeToken);
+      }
+      if (!activeToken) return;
+      const r = await fetch(`/api/gateway/checkout/${encodeURIComponent(activeToken)}`);
+      const data = await r.json();
+      if (!r.ok) throw new Error(data.error || 'Invalid payment link');
+      setInfo(data);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setLoading(false);
+    }
   };
 
   useEffect(() => {
     loadOrder();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [token]);
+  }, [token, code]);
 
   const handleOutcome = async (outcome: 'SUCCESS' | 'FAIL') => {
-    if (!token) return;
+    const activeToken = resolvedToken || token;
+    if (!activeToken) return;
     setProcessing(true);
     setError(null);
     try {
-      const res = await fetch(`/api/gateway/checkout/${encodeURIComponent(token)}/complete`, {
+      const res = await fetch(`/api/gateway/checkout/${encodeURIComponent(activeToken)}/complete`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ outcome }),
@@ -117,8 +132,13 @@ export function GatewayCheckoutPage() {
             </div>
           </div>
           <div className="text-right">
-            <div className="text-[11px] text-slate-300">Payable</div>
+            <div className="text-[11px] text-slate-300">Overdue now</div>
             <div className="text-xl font-extrabold tabular-nums">{formatINR(order.amount)}</div>
+            {borrower.outstandingAmount !== undefined && (
+              <div className="text-[10px] text-slate-300 tabular-nums">
+                Total outstanding: {formatINR(borrower.outstandingAmount)}
+              </div>
+            )}
           </div>
         </div>
 

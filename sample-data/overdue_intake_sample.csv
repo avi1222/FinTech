@@ -1,0 +1,23 @@
+account_no,borrower_name,phone,address,city,state,pincode,loan_type,emi_amount,missed_emi_count,outstanding_amount,dpd,language,sms_consent,whatsapp_consent,email_consent,call_consent
+RIQ-TW-000001,Aarav Sharma,9820112233,"12 MG Road, Fort",Mumbai,Maharashtra,400001,TWO_WHEELER,12000,3,48000,64,en,1,1,1,1
+RIQ-TW-000002,Priya Deshmukh,9820223344,"45 FC Road, Shivajinagar",Pune,Maharashtra,411001,TWO_WHEELER,8500,2,25500,42,mr,1,1,1,1
+RIQ-PL-000003,Rohan Patel,9825334455,"88 CG Road, Navrangpura",Ahmedabad,Gujarat,380001,PERSONAL_LOAN,15000,4,75000,95,gu,1,1,1,1
+RIQ-PL-000004,Karthik Gowda,9845445566,"21 Indiranagar 100ft Rd",Bengaluru,Karnataka,560034,PERSONAL_LOAN,11000,2,33000,38,kn,1,1,1,1
+RIQ-TW-000005,Ananya Verma,9811556677,"19 Nehru Place",New Delhi,Delhi NCR,110019,TWO_WHEELER,9500,3,38000,58,hi,1,1,1,1
+RIQ-PL-990001,Suresh Kulkarni,9822001101,"104 Kothrud Paud Rd",Pune,Maharashtra,411038,PERSONAL_LOAN,14500,3,58000,72,mr,1,1,1,1
+RIQ-TW-990002,Mahesh Sawant,9821002202,"55 Linking Road, Bandra",Mumbai,Maharashtra,400050,TWO_WHEELER,3200,2,12800,34,mr,1,1,0,1
+RIQ-PL-990003,Neha Kapoor,9810003303,"14 DLF Phase 3",Gurugram,Delhi NCR,122002,PERSONAL_LOAN,18000,4,90000,98,hi,1,1,1,1
+RIQ-PL-990004,Venkat Subramanian,9840004404,"77 Adyar LB Road",Chennai,Tamil Nadu,600020,PERSONAL_LOAN,10500,1,21000,22,ta,1,1,1,1
+RIQ-TW-990005,Deepak Mehta,9824005505,"31 Vesu Main Rd",Surat,Gujarat,395007,TWO_WHEELER,2800,3,14000,67,gu,1,1,1,1
+RIQ-PL-990006,Lakshmi Nair,9880006606,"92 Koramangala 4th Block",Bengaluru,Karnataka,560034,PERSONAL_LOAN,16000,2,48000,44,kn,1,1,1,1
+RIQ-PL-990007,Rajesh Tiwari,9826007707,"18 Sitabuldi Main Rd",Nagpur,Maharashtra,440001,PERSONAL_LOAN,7500,3,30000,61,hi,1,1,1,1
+RIQ-TW-990008,Pooja Chavan,9823008808,"62 College Road",Nashik,Maharashtra,422005,TWO_WHEELER,3500,1,10500,19,mr,1,1,1,1
+RIQ-PL-990009,Arjun Reddy,9841009909,"11 RS Puram",Coimbatore,Tamil Nadu,641001,PERSONAL_LOAN,13000,2,39000,49,ta,1,1,1,1
+RIQ-PL-990010,Harsh Agarwal,9818001010,"44 Dwarka Sector 10",New Delhi,Delhi NCR,110075,PERSONAL_LOAN,21000,4,105000,104,hi,1,1,1,1
+RIQ-TW-990011,Kavita Joshi,9822001111,"29 Viman Nagar",Pune,Maharashtra,411014,TWO_WHEELER,2600,2,10400,36,mr,1,1,1,1
+RIQ-PL-990012,Gaurav Shah,9825001212,"67 Satellite Road",Ahmedabad,Gujarat,380015,PERSONAL_LOAN,12500,3,50000,63,gu,1,1,1,1
+RIQ-PL-990001,Suresh Kulkarni Duplicate,9822001101,"104 Kothrud Paud Rd",Pune,Maharashtra,411038,PERSONAL_LOAN,14500,3,58000,72,mr,1,1,1,1
+RIQ-TW-990002,Mahesh Sawant Duplicate,9821002202,"55 Linking Road, Bandra",Mumbai,Maharashtra,400050,TWO_WHEELER,3200,2,12800,34,mr,1,1,0,1
+RIQ-PL-990003,Neha Kapoor Duplicate,9810003303,"14 DLF Phase 3",Gurugram,Delhi NCR,122002,PERSONAL_LOAN,18000,4,90000,98,hi,1,1,1,1
+RIQ-BAD-ROW1,,9800000000,"Missing borrower name",Mumbai,Maharashtra,400001,PERSONAL_LOAN,5000,1,10000,15,en,1,1,1,1
+RIQ-BAD-ROW2,Bad Amount,9800000001,"Invalid DPD",Mumbai,Maharashtra,400001,PERSONAL_LOAN,-500,1,10000,-10,en,1,1,1,1

@@ -1,0 +1,17 @@
+{
+  "name": "RecoverIQ — Debt Collections Platform",
+  "short_name": "RecoverIQ",
+  "description": "One case. One trail. Full visibility. Offline-first collections PWA and executive command center.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0F2942",
+  "theme_color": "#0F2942",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -1,0 +1,298 @@
+import { Router } from 'express';
+import { v4 as uuidv4 } from 'uuid';
+import { z } from 'zod';
+import { paymentGateway } from '../adapters/paymentGateway.js';
+import { getDb } from '../db/connection.js';
+import { assertCaseInScope, authenticate, requireRole, } from '../middleware/auth.js';
+import { withIdempotency } from '../middleware/idempotency.js';
+import { logAudit } from '../services/auditService.js';
+import { assertCaseTransition } from '../services/paymentStateMachine.js';
+import { broadcastEvent } from '../services/sseService.js';
+import { recalculateCaseScoreAndChannel } from './settings.js';
+const router = Router();
+/**
+ * Shared HMAC-verified webhook processor used by both external webhook endpoint
+ * and internal mock gateway checkout completion.
+ */
+export function processVerifiedWebhook(rawBody, signature, ipAddress, userAgent) {
+    const db = getDb();
+    const isValidSig = paymentGateway.verifyWebhookSignature(rawBody, signature);
+    if (!isValidSig) {
+        logAudit(db, {
+            actorId: 'webhook-gateway',
+            actorRole: 'SYSTEM',
+            action: 'WEBHOOK_SIGNATURE_REJECTED',
+            entityType: 'webhook',
+            entityId: 'invalid-sig',
+            after: { reason: 'HMAC signature mismatch' },
+            ipAddress,
+            userAgent,
+        });
+        return { statusCode: 401, body: { error: 'Invalid HMAC webhook signature' } };
+    }
+    let payload;
+    try {
+        payload = JSON.parse(rawBody);
+    }
+    catch {
+        return { statusCode: 400, body: { error: 'Invalid JSON webhook payload' } };
+    }
+    if (!payload.event_id || !payload.order_id) {
+        return { statusCode: 400, body: { error: 'event_id and order_id are required' } };
+    }
+    // Idempotency check on webhook event_id
+    const existingEvent = db
+        .prepare('SELECT id, processed_at FROM webhook_events WHERE event_id = ?')
+        .get(payload.event_id);
+    if (existingEvent) {
+        return {
+            statusCode: 200,
+            body: {
+                ok: true,
+                duplicate: true,
+                status: 'duplicate_ignored',
+                eventId: payload.event_id,
+                originallyProcessedAt: existingEvent.processed_at,
+            },
+        };
+    }
+    const attempt = db
+        .prepare('SELECT * FROM payment_attempts WHERE gateway_order_id = ?')
+        .get(payload.order_id);
+    if (!attempt) {
+        return { statusCode: 404, body: { error: `Order ${payload.order_id} not found` } };
+    }
+    const caseRow = db.prepare('SELECT * FROM cases WHERE id = ?').get(attempt.case_id);
+    const nowIso = new Date().toISOString();
+    const tx = db.transaction(() => {
+        db.prepare(`INSERT INTO webhook_events (id, event_id, event_type, payload_json, signature, verified, processed_at)
+       VALUES (?, ?, ?, ?, ?, 1, ?)`).run(uuidv4(), payload.event_id, payload.event, rawBody, signature, nowIso);
+        if (payload.event === 'payment.captured') {
+            const receiptNo = `RCPT-${new Date().getFullYear()}-${String(Math.floor(10000 + Math.random() * 89999))}`;
+            const utr = payload.utr || `UTR${Math.floor(100000000 + Math.random() * 899999999)}`;
+            db.prepare(`UPDATE payment_attempts
+         SET status = 'CAPTURED', receipt_no = ?, utr = ?, updated_at = ?
+         WHERE id = ?`).run(receiptNo, utr, nowIso, attempt.id);
+            const newOutstanding = Math.max(0, caseRow.outstanding_amount - attempt.amount);
+            const settlesFull = newOutstanding <= 0 || attempt.amount >= caseRow.emi_amount;
+            if (settlesFull && caseRow.status !== 'PAID') {
+                assertCaseTransition(caseRow.status, 'PAID', {
+                    source: 'VERIFIED_WEBHOOK',
+                    hmacVerified: true,
+                });
+            }
+            const nextStatus = settlesFull ? 'PAID' : 'OVERDUE';
+            const finalOutstanding = settlesFull ? 0 : newOutstanding;
+            db.prepare(`UPDATE cases
+         SET status = ?, outstanding_amount = ?, closed_at = ?, updated_at = ?
+         WHERE id = ?`).run(nextStatus, finalOutstanding, nextStatus === 'PAID' ? nowIso : null, nowIso, caseRow.id);
+            // Mark any active promises as KEPT
+            db.prepare("UPDATE promises SET status = 'KEPT', resolved_at = ? WHERE case_id = ? AND status = 'ACTIVE'").run(nowIso, caseRow.id);
+            db.prepare(`INSERT INTO case_events (id, case_id, event_type, actor_id, summary, metadata_json, created_at)
+         VALUES (?, ?, 'PAYMENT_CAPTURED', ?, ?, ?, ?)`).run(uuidv4(), caseRow.id, attempt.agent_id, `Verified gateway payment of ₹${attempt.amount.toLocaleString('en-IN')} (${receiptNo}, UTR ${utr}) — Case ${nextStatus}`, JSON.stringify({ eventId: payload.event_id, receiptNo, utr, orderId: payload.order_id }), nowIso);
+            logAudit(db, {
+                actorId: 'webhook-gateway',
+                actorRole: 'SYSTEM',
+                action: 'PAYMENT_WEBHOOK_CAPTURED',
+                entityType: 'case',
+                entityId: caseRow.id,
+                before: { status: caseRow.status, outstanding: caseRow.outstanding_amount },
+                after: { status: nextStatus, outstanding: finalOutstanding, receiptNo, utr, eventId: payload.event_id },
+                ipAddress,
+                userAgent,
+            });
+            return { ok: true, status: nextStatus, receiptNo, utr, eventId: payload.event_id };
+        }
+        else {
+            // payment.failed -> revert PAYMENT_PENDING back to OVERDUE
+            db.prepare("UPDATE payment_attempts SET status = 'FAILED', updated_at = ? WHERE id = ?").run(nowIso, attempt.id);
+            if (caseRow.status === 'PAYMENT_PENDING') {
+                assertCaseTransition('PAYMENT_PENDING', 'OVERDUE', { source: 'VERIFIED_WEBHOOK' });
+                db.prepare("UPDATE cases SET status = 'OVERDUE', updated_at = ? WHERE id = ?").run(nowIso, caseRow.id);
+            }
+            db.prepare(`INSERT INTO case_events (id, case_id, event_type, actor_id, summary, metadata_json, created_at)
+         VALUES (?, ?, 'PAYMENT_FAILED', ?, ?, ?, ?)`).run(uuidv4(), caseRow.id, attempt.agent_id, `Gateway payment failed (${payload.failure_reason || 'UPI declined'}) — reverted to OVERDUE`, JSON.stringify({ eventId: payload.event_id, orderId: payload.order_id }), nowIso);
+            logAudit(db, {
+                actorId: 'webhook-gateway',
+                actorRole: 'SYSTEM',
+                action: 'PAYMENT_WEBHOOK_FAILED',
+                entityType: 'case',
+                entityId: caseRow.id,
+                before: { status: caseRow.status },
+                after: { status: 'OVERDUE', eventId: payload.event_id },
+                ipAddress,
+                userAgent,
+            });
+            return { ok: true, status: 'FAILED', eventId: payload.event_id };
+        }
+    });
+    const outcome = tx();
+    recalculateCaseScoreAndChannel(caseRow.id);
+    broadcastEvent('payment_webhook', { caseId: caseRow.id, ...outcome });
+    return { statusCode: 200, body: outcome };
+}
+const initiateSchema = z.object({
+    amount: z.coerce.number().positive(),
+    channel: z.enum(['AGENT_SPOT', 'DIGITAL_UPI', 'CARD']).default('AGENT_SPOT'),
+});
+router.post('/cases/:id/payments/initiate', authenticate, withIdempotency, (req, res) => {
+    const parsed = initiateSchema.safeParse(req.body);
+    if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.message });
+        return;
+    }
+    const db = getDb();
+    const caseId = String(req.params.id);
+    if (!assertCaseInScope(db, req, res, caseId))
+        return;
+    const caseRow = db.prepare('SELECT * FROM cases WHERE id = ?').get(caseId);
+    if (caseRow.status === 'PAID') {
+        res.status(422).json({ error: 'Case is already PAID' });
+        return;
+    }
+    if (caseRow.status === 'DISPUTED') {
+        res.status(422).json({ error: 'Case is under DISPUTE_HOLD; resolve dispute before collecting' });
+        return;
+    }
+    assertCaseTransition(caseRow.status, 'PAYMENT_PENDING', { source: 'USER_ACTION' });
+    const order = paymentGateway.createOrder({
+        caseId,
+        amount: parsed.data.amount,
+        borrowerName: caseRow.borrower_name,
+        accountLast4: caseRow.account_last4,
+    });
+    const attemptId = uuidv4();
+    const idemKey = req.get('X-Idempotency-Key') || `pay-${attemptId}`;
+    const nowIso = new Date().toISOString();
+    db.prepare(`INSERT INTO payment_attempts (
+        id, case_id, agent_id, amount, channel, gateway_order_id, payment_token, idempotency_key, status, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?)`).run(attemptId, caseId, req.user.id, parsed.data.amount, parsed.data.channel, order.orderId, order.token, idemKey, nowIso, nowIso);
+    db.prepare("UPDATE cases SET status = 'PAYMENT_PENDING', updated_at = ? WHERE id = ?").run(nowIso, caseId);
+    db.prepare(`INSERT INTO case_events (id, case_id, event_type, actor_id, summary, metadata_json, created_at)
+       VALUES (?, ?, 'PAYMENT_INITIATED', ?, ?, ?, ?)`).run(uuidv4(), caseId, req.user.id, `Payment initiated (${parsed.data.channel}) for ₹${parsed.data.amount.toLocaleString('en-IN')} — awaiting signed gateway webhook confirmation`, JSON.stringify({ orderId: order.orderId, amount: parsed.data.amount }), nowIso);
+    logAudit(db, {
+        actorId: req.user.id,
+        actorRole: req.user.role,
+        action: 'PAYMENT_INITIATED',
+        entityType: 'payment_attempt',
+        entityId: attemptId,
+        before: { status: caseRow.status },
+        after: { status: 'PAYMENT_PENDING', orderId: order.orderId, amount: parsed.data.amount },
+        ipAddress: req.ip,
+        userAgent: req.get('user-agent') || undefined,
+    });
+    const attempt = db.prepare('SELECT * FROM payment_attempts WHERE id = ?').get(attemptId);
+    res.status(201).json({ ok: true, attempt, checkoutUrl: `/pay/${order.token}` });
+});
+// Public mock Razorpay checkout inspection
+router.get('/gateway/checkout/:token', (req, res) => {
+    const token = String(req.params.token);
+    const verified = paymentGateway.verifyToken(token);
+    if (!verified) {
+        res.status(400).json({ error: 'Invalid or expired payment checkout link' });
+        return;
+    }
+    const db = getDb();
+    const attempt = db
+        .prepare('SELECT * FROM payment_attempts WHERE gateway_order_id = ?')
+        .get(verified.orderId);
+    const c = db
+        .prepare('SELECT id, borrower_name, account_last4, city, state, outstanding_amount, status FROM cases WHERE id = ?')
+        .get(verified.caseId);
+    if (!attempt || !c) {
+        res.status(404).json({ error: 'Payment order not found' });
+        return;
+    }
+    res.json({
+        order: attempt,
+        borrower: {
+            borrowerName: c.borrower_name,
+            accountLast4: c.account_last4,
+            city: c.city,
+            state: c.state,
+            caseStatus: c.status,
+        },
+    });
+});
+// Public mock checkout completion -> triggers real HMAC-signed webhook
+router.post('/gateway/checkout/:token/complete', (req, res) => {
+    const token = String(req.params.token);
+    const verified = paymentGateway.verifyToken(token);
+    if (!verified) {
+        res.status(400).json({ error: 'Invalid or expired checkout token' });
+        return;
+    }
+    const outcome = req.body?.outcome === 'FAIL' ? 'payment.failed' : 'payment.captured';
+    const envelope = paymentGateway.signWebhookPayload({
+        event: outcome,
+        order_id: verified.orderId,
+        case_id: verified.caseId,
+        amount: verified.amount,
+        utr: `UTR${Math.floor(100000000 + Math.random() * 899999999)}`,
+        failure_reason: outcome === 'payment.failed' ? 'Borrower cancelled UPI collect request' : undefined,
+    });
+    const result = processVerifiedWebhook(envelope.rawBody, envelope.signature, req.ip, req.get('user-agent') || 'MockRazorpayCheckout');
+    res.status(result.statusCode).json({
+        ...result.body,
+        webhookEventId: envelope.eventId,
+        signatureUsed: envelope.signature,
+    });
+});
+// External signed gateway webhook endpoint
+router.post('/webhooks/payment', (req, res) => {
+    const signature = req.get('X-Gateway-Signature') || '';
+    const rawBody = req.rawBody || JSON.stringify(req.body || {});
+    const result = processVerifiedWebhook(rawBody, signature, req.ip, req.get('user-agent') || 'ExternalWebhook');
+    res.status(result.statusCode).json(result.body);
+});
+// List recent payment attempts & webhook events for Webhook Simulator UI
+router.get('/payments/recent', authenticate, requireRole('L2_MANAGER', 'L1_MANAGER', 'EXECUTIVE'), (_req, res) => {
+    const db = getDb();
+    const attempts = db
+        .prepare(`SELECT pa.*, c.borrower_name, c.status as case_status
+         FROM payment_attempts pa
+         JOIN cases c ON c.id = pa.case_id
+         ORDER BY pa.updated_at DESC
+         LIMIT 25`)
+        .all();
+    const webhooks = db
+        .prepare('SELECT id, event_id, event_type, verified, processed_at, payload_json FROM webhook_events ORDER BY processed_at DESC LIMIT 20')
+        .all();
+    res.json({ attempts, webhooks });
+});
+// Dev/Demo Webhook Simulator endpoint
+router.post('/payments/webhook-simulator', authenticate, requireRole('L2_MANAGER', 'L1_MANAGER', 'EXECUTIVE'), (req, res) => {
+    const db = getDb();
+    const mode = String(req.body?.mode || 'SUCCESS'); // SUCCESS | FAILURE | DUPLICATE_LAST | INVALID_SIG
+    if (mode === 'DUPLICATE_LAST') {
+        const last = db
+            .prepare('SELECT event_id, payload_json, signature FROM webhook_events ORDER BY processed_at DESC LIMIT 1')
+            .get();
+        if (!last) {
+            res.status(404).json({ error: 'No previous webhook event found to replay' });
+            return;
+        }
+        const out = processVerifiedWebhook(last.payload_json, last.signature, req.ip, 'WebhookSimulator');
+        res.status(out.statusCode).json(out.body);
+        return;
+    }
+    const orderId = String(req.body?.orderId || '');
+    const attempt = (orderId
+        ? db.prepare('SELECT * FROM payment_attempts WHERE gateway_order_id = ?').get(orderId)
+        : db.prepare("SELECT * FROM payment_attempts WHERE status = 'PENDING' ORDER BY created_at DESC LIMIT 1").get());
+    if (!attempt) {
+        res.status(404).json({ error: 'No PENDING payment order found. Initiate a payment on a case first.' });
+        return;
+    }
+    const envelope = paymentGateway.signWebhookPayload({
+        event: mode === 'FAILURE' ? 'payment.failed' : 'payment.captured',
+        order_id: attempt.gateway_order_id,
+        case_id: attempt.case_id,
+        amount: attempt.amount,
+        failure_reason: mode === 'FAILURE' ? 'Simulated bank switch timeout' : undefined,
+    });
+    const sig = mode === 'INVALID_SIG' ? 'tampered-bad-hmac-signature' : envelope.signature;
+    const out = processVerifiedWebhook(envelope.rawBody, sig, req.ip, 'WebhookSimulator');
+    res.status(out.statusCode).json({ ...out.body, simulatedMode: mode, eventId: envelope.eventId });
+});
+export default router;

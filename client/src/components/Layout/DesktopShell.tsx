@@ -1,0 +1,159 @@
+import React, { useState } from 'react';
+import { Link, useLocation } from 'react-router-dom';
+import {
+  LayoutDashboard,
+  FolderKanban,
+  GitBranch,
+  Map,
+  Send,
+  ShieldCheck,
+  FileSearch,
+  Trophy,
+  SlidersHorizontal,
+  Settings,
+  LogOut,
+  Moon,
+  Sun,
+  Menu,
+  X,
+  Sparkles,
+} from 'lucide-react';
+import { useAuth } from '../../context/AuthContext';
+import { useTheme } from '../../context/ThemeContext';
+
+const NAV_ITEMS = [
+  { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard, roles: ['L2_MANAGER', 'L1_MANAGER', 'EXECUTIVE'] },
+  { to: '/cases', label: 'Cases & Intake', icon: FolderKanban, roles: ['L2_MANAGER', 'L1_MANAGER', 'EXECUTIVE'] },
+  { to: '/allocation', label: 'Allocation', icon: GitBranch, roles: ['L2_MANAGER', 'L1_MANAGER', 'EXECUTIVE'] },
+  { to: '/sentiment', label: 'Sentiment Map', icon: Map, roles: ['L2_MANAGER', 'L1_MANAGER', 'EXECUTIVE'] },
+  { to: '/nudges-payments', label: 'Nudges & Payments', icon: Send, roles: ['L2_MANAGER', 'L1_MANAGER', 'EXECUTIVE'] },
+  { to: '/compliance', label: 'Compliance', icon: ShieldCheck, roles: ['L2_MANAGER', 'L1_MANAGER', 'EXECUTIVE'] },
+  { to: '/audit', label: 'Audit Trail', icon: FileSearch, roles: ['L2_MANAGER', 'L1_MANAGER', 'EXECUTIVE'] },
+  { to: '/leaderboard', label: 'Leaderboard', icon: Trophy, roles: ['L2_MANAGER', 'L1_MANAGER', 'EXECUTIVE'] },
+  { to: '/model-review', label: 'Model Review', icon: SlidersHorizontal, roles: ['L1_MANAGER', 'EXECUTIVE'] },
+  { to: '/settings', label: 'Settings', icon: Settings, roles: ['L1_MANAGER', 'EXECUTIVE'] },
+];
+
+export function DesktopShell({
+  children,
+  onOpenDemoDrawer,
+}: {
+  children: React.ReactNode;
+  onOpenDemoDrawer?: () => void;
+}) {
+  const { user, logout } = useAuth();
+  const { theme, toggleTheme } = useTheme();
+  const location = useLocation();
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const visibleNav = NAV_ITEMS.filter((item) => user && item.roles.includes(user.role));
+
+  return (
+    <div className="min-h-screen bg-[#F7F8FA] dark:bg-[#0B131E] flex">
+      {/* Sidebar */}
+      <aside
+        className={`fixed inset-y-0 left-0 z-40 w-64 bg-[#0F2942] text-slate-100 flex flex-col transition-transform lg:translate-x-0 lg:static ${
+          mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
+        }`}
+      >
+        <div className="px-5 py-4 border-b border-white/10 flex items-center justify-between">
+          <div>
+            <div className="text-lg font-extrabold tracking-tight text-white">RecoverIQ</div>
+            <div className="text-[11px] text-slate-300">One case. One trail. Full visibility.</div>
+          </div>
+          <button
+            onClick={() => setMobileMenuOpen(false)}
+            className="lg:hidden p-1.5 rounded-lg hover:bg-white/10"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
+          {visibleNav.map((item) => {
+            const Icon = item.icon;
+            const active =
+              location.pathname === item.to ||
+              (item.to === '/cases' && location.pathname.startsWith('/cases/'));
+            return (
+              <Link
+                key={item.to}
+                to={item.to}
+                onClick={() => setMobileMenuOpen(false)}
+                className={`flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition ${
+                  active
+                    ? 'bg-[#0D7A5F] text-white shadow-sm'
+                    : 'text-slate-300 hover:bg-white/10 hover:text-white'
+                }`}
+              >
+                <Icon className="w-4 h-4 shrink-0" />
+                <span>{item.label}</span>
+              </Link>
+            );
+          })}
+        </nav>
+
+        <div className="p-4 border-t border-white/10 space-y-3">
+          {user?.role === 'EXECUTIVE' && onOpenDemoDrawer && (
+            <button
+              onClick={onOpenDemoDrawer}
+              className="w-full py-2 px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs flex items-center justify-center gap-2 transition"
+            >
+              <Sparkles className="w-4 h-4" /> Executive Demo Mode
+            </button>
+          )}
+          <div className="text-xs">
+            <div className="font-semibold text-white truncate">{user?.name}</div>
+            <div className="text-slate-400 text-[11px]">
+              {user?.role.replace('_', ' ')} {user?.state ? `· ${user.state}` : '· All Portfolios'}
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      {/* Main Column */}
+      <div className="flex-1 flex flex-col min-w-0">
+        <header className="sticky top-0 z-20 bg-white/95 dark:bg-[#111C2B]/95 backdrop-blur border-b border-slate-200 dark:border-[#223247] px-4 sm:px-6 py-3 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <button
+              onClick={() => setMobileMenuOpen(true)}
+              className="lg:hidden p-2 rounded-lg border border-slate-200 dark:border-[#223247]"
+            >
+              <Menu className="w-4 h-4" />
+            </button>
+            <span className="text-xs px-2.5 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800 font-medium">
+              Synthetic Demo Dataset · PII Masked
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {user?.role === 'EXECUTIVE' && onOpenDemoDrawer && (
+              <button
+                onClick={onOpenDemoDrawer}
+                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-950 dark:bg-amber-500/20 dark:text-amber-200 text-xs font-bold"
+              >
+                <Sparkles className="w-3.5 h-3.5" /> Demo Controls
+              </button>
+            )}
+            <button
+              onClick={toggleTheme}
+              className="p-2 rounded-xl border border-slate-200 dark:border-[#223247] hover:bg-slate-100 dark:hover:bg-slate-800"
+              aria-label="Toggle theme"
+            >
+              {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+            <button
+              onClick={logout}
+              className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-[#223247] hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold flex items-center gap-1.5"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Sign out</span>
+            </button>
+          </div>
+        </header>
+
+        <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto">{children}</main>
+      </div>
+    </div>
+  );
+}

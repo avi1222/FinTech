@@ -19,6 +19,16 @@ const nudgeSchema = z.object({
         .default('PAYMENT_LINK'),
     simulatedHour: z.coerce.number().int().min(0).max(23).optional(),
 });
+function getPaymentBaseUrl(req) {
+    if (process.env.PUBLIC_URL)
+        return process.env.PUBLIC_URL.replace(/\/$/, '');
+    const host = req.get('host');
+    if (config.nodeEnv === 'production' && host) {
+        const proto = req.get('x-forwarded-proto') || req.protocol || 'https';
+        return `${proto}://${host}`;
+    }
+    return config.clientOrigin;
+}
 router.post('/preview', authenticate, (req, res) => {
     const parsed = nudgeSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -36,7 +46,7 @@ router.post('/preview', authenticate, (req, res) => {
         borrowerName: caseRow.borrower_name,
         accountLast4: caseRow.account_last4,
     });
-    const paymentLink = `${config.clientOrigin}/pay/${order.token}`;
+    const paymentLink = `${getPaymentBaseUrl(req)}/pay/${order.token}`;
     const rendered = messagingAdapter.renderTemplate({
         borrowerName: caseRow.borrower_name,
         accountLast4: caseRow.account_last4,
@@ -98,7 +108,7 @@ router.post('/send', authenticate, (req, res) => {
         borrowerName: caseRow.borrower_name,
         accountLast4: caseRow.account_last4,
     });
-    const paymentLink = `${config.clientOrigin}/pay/${order.token}`;
+    const paymentLink = `${getPaymentBaseUrl(req)}/pay/${order.token}`;
     const rendered = messagingAdapter.renderTemplate({
         borrowerName: caseRow.borrower_name,
         accountLast4: caseRow.account_last4,

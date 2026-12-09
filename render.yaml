@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: recoveriq
+    runtime: node
+    plan: free
+    buildCommand: npm install && npm --prefix server install && npm --prefix client install && npm run build
+    startCommand: npm run start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: JWT_SECRET
+        generateValue: true
+      - key: ENCRYPTION_KEY
+        value: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      - key: GATEWAY_WEBHOOK_SECRET
+        generateValue: true
+      - key: PAYMENT_LINK_SECRET
+        generateValue: true

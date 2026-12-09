@@ -32,11 +32,12 @@ export function createApp() {
     runMigrations(db);
     seedDatabase(db);
     const app = express();
+    app.set('trust proxy', 1);
     app.use(helmet({
         contentSecurityPolicy: false,
     }));
     app.use(cors({
-        origin: [config.clientOrigin, 'http://localhost:5173', 'http://localhost:4173'],
+        origin: true,
         credentials: true,
     }));
     // Capture rawBody for strict HMAC webhook signature verification
